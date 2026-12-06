@@ -56,7 +56,8 @@ public sealed class VerifyResults
     public static bool IsPass(string result) => result is "PASS" or "PASS+NOTES";
 
     /// <summary><c>sforge verify record</c>.</summary>
-    public static Outcome Record(string directory, string caseId, string result, string? by, string? evidence, string? note, DateTimeOffset now)
+    public static Outcome Record(string directory, string caseId, string result, string? by, string? evidence, string? note, DateTimeOffset now,
+        string? lessonsRoot = null)
     {
         var normalized = result.ToUpperInvariant();
         if (!ResultValues.Contains(normalized))
