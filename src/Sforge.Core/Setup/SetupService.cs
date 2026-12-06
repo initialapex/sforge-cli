@@ -6,7 +6,8 @@ using Sforge.Core.Tasks;
 namespace Sforge.Core.Setup;
 
 /// <summary>Options of <c>sforge setup</c>.</summary>
-public sealed record SetupOptions(string Directory, string? ExecutablePath, bool ReplaceHooksPath);
+/// <summary>Options of <c>sforge setup</c>. <paramref name="GlabStatus"/> replaces running glab, for tests.</summary>
+public sealed record SetupOptions(string Directory, string? ExecutablePath, bool ReplaceHooksPath, Func<string?>? GlabStatus = null);
 
 /// <summary>
 /// Deploys sforge into a repository (T0-4b, T7-4). Every step converges to the same end
@@ -58,7 +59,7 @@ public static class SetupService
         {
             var config = new SforgeConfig
             {
-                Platform = DetectPlatform(git),
+                Platform = DetectPlatform(git, options.GlabStatus ?? PlatformDetector.RunGlabStatus),
                 Languages = DetectLanguages(git),
             };
             config.Save(root);
@@ -122,6 +123,12 @@ public static class SetupService
             warnings.Add($"the base branch '{settings.BaseBranch}' does not exist; tasks cannot start until it does");
         }
 
+        if (settings.Platform == "unknown")
+        {
+            var host = PlatformDetector.HostOf(git.TryRun("remote", "get-url", settings.Remote).Output);
+            warnings.Add($"cannot tell whether {host} is GitHub or GitLab (glab is not logged in to it): ask the developer and set \"platform\" in {SforgeConfig.FileName} to github, gitlab, or none");
+        }
+
         var message = actions.Count == 0
             ? $"sforge is already set up in {root}."
             : $"sforge setup in {root}:\n- " + string.Join("\n- ", actions);
@@ -160,21 +167,10 @@ public static class SetupService
         return true;
     }
 
-    internal static string DetectPlatform(GitRunner git)
+    internal static string DetectPlatform(GitRunner git, Func<string?> glabStatus)
     {
         var url = git.TryRun("remote", "get-url", "origin");
-        if (!url.Success)
-        {
-            return "none";
-        }
-
-        var value = url.Output.ToLowerInvariant();
-        if (value.Contains("github", StringComparison.Ordinal))
-        {
-            return "github";
-        }
-
-        return value.Contains("gitlab", StringComparison.Ordinal) ? "gitlab" : "none";
+        return PlatformDetector.Detect(url.Success ? url.Output : null, glabStatus);
     }
 
     internal static List<string> DetectLanguages(GitRunner git)
