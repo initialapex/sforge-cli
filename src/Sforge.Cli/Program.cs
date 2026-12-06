@@ -136,7 +136,7 @@ public static class Program
                     "tag" when parsed.Positional.Count >= 3 => Write(Sforge.Core.Release.ReleaseService.Tag(cwd, parsed.Positional[2], DateOnly.FromDateTime(DateTime.Today)), parsed, stdout, stderr),
                     "finish" => Write(Sforge.Core.Release.ReleaseService.Finish(cwd, parsed.Flag("yes")), parsed, stdout, stderr),
                     "package" => Write(Sforge.Core.Release.ReleaseService.Package(cwd, parsed.Option("version")), parsed, stdout, stderr),
-                    _ => UsageError(stderr, "Usage: sforge release plan [--pre alpha|beta|rc] | start --version X.Y.Z | tag alpha|beta|rc | finish [--yes]"),
+                    _ => UsageError(stderr, "Usage: sforge release plan [--pre alpha|beta|rc] | start --version X.Y.Z | tag alpha|beta|rc | package [--version X.Y.Z] | finish [--yes]"),
                 };
             case "guard":
                 return RunGuard(parsed, cwd, stdout, stderr);
@@ -441,10 +441,12 @@ public static class Program
                                                            Drive a WPF app by AutomationId (run 'sforge ui' for options)
           serial list | expect | log | doctor --port <COMn> ...
                                                            Talk to a device over a serial port (run 'sforge serial' for options)
-          release plan [--pre alpha|beta|rc] | start --version X.Y.Z | tag alpha|beta|rc | finish [--yes]
-                                                           Plan the version, start the release branch, tag a pre-release, finish
-                                                           (finish merges into main, tags, merges back into develop, and pushes)
-          version check [--scripts <folder>]               Toolchains, version source, copied generator scripts
+          release plan [--pre alpha|beta|rc] | start --version X.Y.Z | tag alpha|beta|rc | package [--version X.Y.Z] | finish [--yes]
+                                                           Plan the version, start the release branch, tag a pre-release, package, finish
+                                                           (package makes the zips with their SHA256; finish merges into main, tags,
+                                                           merges back into develop, and pushes)
+          version check [--scripts <folder>] [--package-scripts <folder>]
+                                                           Toolchains, version source, copied generator and package scripts
           guard --command "<command>" [--cwd <folder>]     Check whether a command needs confirmation
           progress init | show | set <step id> <done|doing|todo|na> [--note "..."]
                                                            The playbook checklist in this workshop's Progress
