@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Sforge.Cli;
 
 namespace Sforge.Core.Tests;
@@ -43,6 +44,40 @@ public class CliTests
 
         Assert.True(code == 0, error);
         Assert.Contains("Started release/v0.2.0", output);
+    }
+
+    [Fact]
+    [Trait("AC", "help.usage-current")]
+    public void Help_DescribesTheCurrentCommands()
+    {
+        var (code, output, _) = Run(Environment.CurrentDirectory, string.Empty, "help");
+
+        Assert.Equal(0, code);
+        Assert.Single(Regex.Matches(output, "Hook entry points"));
+        Assert.DoesNotContain("milestone", output, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("claude post-edit", output);
+
+        // The release line is followed by its own description, which names the steps.
+        var lines = output.Replace("\r\n", "\n").Split('\n');
+        var release = Array.FindIndex(lines, l => l.TrimStart().StartsWith("release plan", StringComparison.Ordinal));
+        var description = lines[release + 1];
+        Assert.StartsWith("     ", description);
+        foreach (var step in new[] { "plan", "start", "tag", "finish" })
+        {
+            Assert.Contains(step, description, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
+    [Trait("AC", "help.usage-current")]
+    public void CheckUsage_NamesEveryCheck()
+    {
+        var (code, _, error) = Run(Environment.CurrentDirectory, string.Empty, "check", "nothing");
+
+        Assert.Equal(ExitCodes.Usage, code);
+        Assert.Contains("spec", error);
+        Assert.Contains("pr", error);
+        Assert.Contains("automation-id", error);
     }
 
     [Fact]
