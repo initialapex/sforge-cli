@@ -106,8 +106,16 @@ public static partial class ReleaseService
             .Replace("## Goal\n\n", $"## Goal\n\nRelease v{version}: verify every case of the feature map, fix only what blocks the release, then finish.\n"));
         StateFile.Write(workshop.StatePath, AgentState.Idle, now);
 
-        return Outcome.Ok($"Started {branch} in {worktree}: set the version in {string.Join(", ", changed)}. Review the changelog, verify, then run sforge release finish.",
-            new { branch, worktree, version, changed, changelog = section });
+        // Warn, never block: the version source and the copied generator scripts.
+        var versioning = Sforge.Core.Versioning.VersionCheck.Inspect(worktree, config, scriptsFolder ?? Sforge.Core.Versioning.VersionCheck.DefaultScriptsFolder());
+        var warnings = Sforge.Core.Versioning.VersionCheck.Warnings(versioning).ToList();
+        var message = $"Started {branch} in {worktree}: set the version in {string.Join(", ", changed)}. Review the changelog, verify, then run sforge release finish.";
+        if (warnings.Count > 0)
+        {
+            message += "\nWarnings:\n- " + string.Join("\n- ", warnings);
+        }
+
+        return Outcome.Ok(message, new { branch, worktree, version, changed, changelog = section, versioning, warnings });
     }
 
     /// <summary>Tags the next pre-release: alpha or beta on develop, rc on the open release branch.</summary>
@@ -145,12 +153,8 @@ public static partial class ReleaseService
             version = (ReleasePlan.Run(location.MainRoot, null, today).Data as ReleaseRecommendation)?.Recommended ?? "0.1.0";
         }
 
-        var prefix = $"v{version}-{kind}.";
-        var number = git.Run("tag", "--list", prefix + "*").Output.Split('\n', StringSplitOptions.RemoveEmptyEntries)
-            .Select(t => int.TryParse(t.Trim()[prefix.Length..], System.Globalization.NumberStyles.None,
-                System.Globalization.CultureInfo.InvariantCulture, out var n) ? n : 0)
-            .DefaultIfEmpty(0).Max() + 1;
-        var tag = $"{prefix}{number}";
+        var existing = git.Run("tag", "--list", $"v{version}-{kind}*").Output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var tag = $"v{version}-{kind}{ReleasePlan.NextPreReleaseNumber(existing, version, kind)}";
         git.Run("tag", "-a", tag, "-m", $"Pre-release {tag}", target);
         return Outcome.Ok($"Tagged {tag} on {target}. Push it with: git push {config.Remote} {tag} (a pre-release tag needs no confirmation).",
             new { tag, target });

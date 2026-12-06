@@ -70,11 +70,14 @@ public sealed class ReleasePlanTests : IDisposable
     public void PreReleases_CountUp()
     {
         MergeTask("feat/export", "feat(export): CSV export");
-        Assert.Contains("Recommended: v1.3.0-rc.1", Plan("rc").Message);
+        Assert.Contains("Recommended: v1.3.0-rc1 ", Plan("rc").Message);
 
-        _repo.Git.Run("tag", "v1.3.0-rc.1");
-        Assert.Contains("Recommended: v1.3.0-rc.2", Plan("rc").Message);
-        Assert.Contains("Recommended: v1.3.0-beta.1", Plan("beta").Message);
+        // ss-build form; an earlier dot-form tag continues the sequence.
+        _repo.Git.Run("tag", "v1.3.0-rc1");
+        Assert.Contains("Recommended: v1.3.0-rc2 ", Plan("rc").Message);
+        _repo.Git.Run("tag", "v1.3.0-rc.5");
+        Assert.Contains("Recommended: v1.3.0-rc6 ", Plan("rc").Message);
+        Assert.Contains("Recommended: v1.3.0-beta1 ", Plan("beta").Message);
         Assert.Equal(ExitCodes.Error, Plan("gamma").ExitCode);
     }
 

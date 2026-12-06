@@ -68,11 +68,7 @@ public static partial class ReleasePlan
         var version = next;
         if (preRelease is not null)
         {
-            var prefix = $"v{next}-{preRelease}.";
-            var number = tags.Where(t => t.StartsWith(prefix, StringComparison.Ordinal))
-                .Select(t => int.TryParse(t[prefix.Length..], NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 0)
-                .DefaultIfEmpty(0).Max() + 1;
-            version = $"{next}-{preRelease}.{number}";
+            version = $"{next}-{preRelease}{NextPreReleaseNumber(tags, next, preRelease)}";
         }
 
         var changelog = Changelog(version, today, entries);
@@ -83,6 +79,19 @@ public static partial class ReleasePlan
         return Outcome.Ok(
             $"Last release: {lastTag ?? "none"}. Recommended: v{version} ({reason}; {entries.Count} change(s) since). The developer decides the version.\n\n{changelog}",
             new ReleaseRecommendation(lastTag, version, reason, entries, changelog));
+    }
+
+    /// <summary>
+    /// The next number of a pre-release of <paramref name="version"/>: tags have the ss-build form <c>v1.2.0-beta4</c>;
+    /// the earlier form <c>v1.2.0-beta.4</c> also counts, so the sequence continues.
+    /// </summary>
+    public static int NextPreReleaseNumber(IEnumerable<string> tags, string version, string kind)
+    {
+        var pattern = new Regex($@"^v{Regex.Escape(version)}-{kind}\.?(\d+)$");
+        return tags.Select(t => pattern.Match(t.Trim()))
+            .Where(m => m.Success)
+            .Select(m => int.Parse(m.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture))
+            .DefaultIfEmpty(0).Max() + 1;
     }
 
     private static (int, int, int) Parse(string tag)

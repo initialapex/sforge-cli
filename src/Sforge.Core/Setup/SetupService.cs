@@ -2,6 +2,7 @@ using Sforge.Core.Config;
 using Sforge.Core.Git;
 using Sforge.Core.Repo;
 using Sforge.Core.Tasks;
+using Sforge.Core.Versioning;
 
 namespace Sforge.Core.Setup;
 
@@ -129,7 +130,15 @@ public static class SetupService
             message += "\nWarnings:\n- " + string.Join("\n- ", warnings);
         }
 
-        return Outcome.Ok(message, new { root, actions, warnings, setupWorkshop = workshopData, platform = settings.Platform });
+        // How the repository is versioned; a toolchain without a version source gets the git-version proposal.
+        var versioning = VersionCheck.Inspect(root, settings, null);
+        if (versioning.Propose is not null)
+        {
+            message += $"\nVersioning: {string.Join(", ", versioning.Toolchains)} found and the version has no source: " +
+                       "propose taking it from git tags (git-version) as a chore task.";
+        }
+
+        return Outcome.Ok(message, new { root, actions, warnings, setupWorkshop = workshopData, platform = settings.Platform, versioning });
     }
 
     /// <summary>Hooks paths that earlier sforge versions wrote: the relative or absolute <c>.githooks</c>.</summary>

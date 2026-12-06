@@ -1,4 +1,7 @@
+using System.Text.RegularExpressions;
 using Sforge.Core.Config;
+using Sforge.Core.Git;
+using Sforge.Core.Repo;
 
 namespace Sforge.Core.Versioning;
 
@@ -18,15 +21,195 @@ public sealed record VersionReport(IReadOnlyList<string> Toolchains, string Sour
 /// Inspects how a repository is versioned (git-version decisions, 2026-12-06): the toolchains it builds with, the
 /// source of its version, and the copied generator scripts against the ones the plugin ships.
 /// </summary>
-public static class VersionCheck
+public static partial class VersionCheck
 {
+    /// <summary>The script whose presence means the repository takes its version from git tags.</summary>
+    public const string GeneratorScript = "Update-GitVersion.ps1";
+
+    // "sforge-script: <name> <version>", and the earlier markers of the same scripts (ss-workflow copies are 1.0.0).
+    [GeneratedRegex(@"(?:sforge|ss-build)-script:\s*\S+\s+(\d+\.\d+\.\d+)")]
+    private static partial Regex VersionLine();
+
+    [GeneratedRegex(@"ss-workflow-script:")]
+    private static partial Regex WorkflowLine();
+
+    [GeneratedRegex(@"include\s*\([^)]*tools/cmake/project\.cmake", RegexOptions.IgnoreCase)]
+    private static partial Regex EspIdfInclude();
+
     /// <summary>Inspects the files tracked in the worktree at <paramref name="worktree"/>.</summary>
-    public static VersionReport Inspect(string worktree, SforgeConfig config, string? bundledScripts) =>
-        throw new NotImplementedException();
+    public static VersionReport Inspect(string worktree, SforgeConfig config, string? bundledScripts)
+    {
+        var git = new GitRunner(worktree);
+        var listed = git.TryRun("ls-files");
+        var files = listed.Success
+            ? listed.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(f => f.Trim()).ToList()
+            : [];
+
+        var toolchains = DetectToolchains(worktree, files);
+        var copies = files.Where(f => IsGeneratorFile(Path.GetFileName(f), bundledScripts)).ToList();
+        var source = copies.Any(f => Path.GetFileName(f).Equals(GeneratorScript, StringComparison.OrdinalIgnoreCase)) ? "git-version"
+            : config.VersionFiles.Count > 0 ? "files"
+            : "none";
+
+        var scripts = source == "git-version" && bundledScripts is not null && Directory.Exists(bundledScripts)
+            ? CompareScripts(worktree, copies, bundledScripts)
+            : [];
+        var propose = toolchains.Count > 0 && source == "none" ? "git-version" : null;
+        return new VersionReport(toolchains, source, scripts, propose);
+    }
 
     /// <summary><c>sforge version check</c>.</summary>
-    public static Outcome Run(string directory, string? scriptsFolder) => throw new NotImplementedException();
+    public static Outcome Run(string directory, string? scriptsFolder)
+    {
+        var location = RepoLocation.Find(directory);
+        if (location is null)
+        {
+            return Outcome.Error($"{directory} is not inside a git repository.");
+        }
+
+        var bundled = scriptsFolder ?? DefaultScriptsFolder();
+        var report = Inspect(location.WorktreeTop, SforgeConfig.Locate(location.MainRoot), bundled);
+        var lines = new List<string>
+        {
+            "Toolchains: " + (report.Toolchains.Count == 0 ? "none found" : string.Join(", ", report.Toolchains)),
+            "Version source: " + report.Source,
+        };
+        lines.AddRange(report.Scripts.Select(s => $"{s.Name}: {s.State}" +
+            (s.CopyVersion is null && s.BundledVersion is null ? string.Empty : $" (copy {s.CopyVersion ?? "-"}, bundled {s.BundledVersion ?? "-"})")));
+        lines.AddRange(Warnings(report));
+        return Outcome.Ok(string.Join("\n", lines), report);
+    }
+
+    /// <summary>The lines that ask the developer to act: no version source, or copied scripts that differ.</summary>
+    public static IEnumerable<string> Warnings(VersionReport report)
+    {
+        if (report.Propose == "git-version")
+        {
+            yield return $"The version has no source ({string.Join(", ", report.Toolchains)} found): offer to take it from git tags (git-version, a chore task).";
+        }
+
+        foreach (var script in report.Scripts)
+        {
+            switch (script.State)
+            {
+                case "older":
+                    yield return $"{script.Name} is older than the bundled one ({script.CopyVersion} < {script.BundledVersion}): offer a chore task that copies the new version.";
+                    break;
+                case "modified":
+                    yield return $"{script.Name} was changed in this repository; an update would overwrite that change.";
+                    break;
+                case "missing":
+                    yield return $"{script.Name} is missing: the generator needs it next to {GeneratorScript}.";
+                    break;
+            }
+        }
+    }
 
     /// <summary>The scripts the plugin ships: <c>&lt;plugin&gt;/skills/release/scripts</c>, next to <c>&lt;plugin&gt;/tools/sforge.exe</c>.</summary>
-    public static string? DefaultScriptsFolder() => throw new NotImplementedException();
+    public static string? DefaultScriptsFolder()
+    {
+        var exe = Environment.ProcessPath;
+        var tools = exe is null ? null : Path.GetDirectoryName(exe);
+        var plugin = tools is null ? null : Path.GetDirectoryName(tools);
+        var folder = plugin is null ? null : Path.Combine(plugin, "skills", "release", "scripts");
+        return folder is not null && Directory.Exists(folder) ? folder : null;
+    }
+
+    private static List<string> DetectToolchains(string worktree, List<string> files)
+    {
+        var found = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var file in files)
+        {
+            var name = Path.GetFileName(file);
+            switch (Path.GetExtension(name).ToLowerInvariant())
+            {
+                case ".csproj" or ".vcxproj":
+                    found.Add("msbuild");
+                    break;
+                case ".uvprojx" or ".uvproj" or ".ioc" or ".ewp":
+                    found.Add("firmware");
+                    break;
+            }
+
+            if (name.Equals("prj.conf", StringComparison.OrdinalIgnoreCase))
+            {
+                found.Add("firmware");
+            }
+            else if (name.Equals("CMakeLists.txt", StringComparison.OrdinalIgnoreCase) && IsEspIdfProject(Path.Combine(worktree, file)))
+            {
+                found.Add("esp-idf");
+            }
+        }
+
+        return [.. found];
+    }
+
+    private static bool IsEspIdfProject(string cmakeLists)
+    {
+        try
+        {
+            return File.Exists(cmakeLists) && EspIdfInclude().IsMatch(File.ReadAllText(cmakeLists));
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsGeneratorFile(string name, string? bundledScripts)
+    {
+        if (name.Equals(GeneratorScript, StringComparison.OrdinalIgnoreCase) || name.Equals("GitVersion.targets", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return bundledScripts is not null && File.Exists(Path.Combine(bundledScripts, name));
+    }
+
+    private static List<ScriptState> CompareScripts(string worktree, List<string> copies, string bundledScripts)
+    {
+        var states = new List<ScriptState>();
+        foreach (var bundled in Directory.EnumerateFiles(bundledScripts).OrderBy(f => f, StringComparer.Ordinal))
+        {
+            var name = Path.GetFileName(bundled);
+            var bundledText = File.ReadAllText(bundled);
+            var bundledVersion = ScriptVersion(bundledText);
+            var copy = copies.FirstOrDefault(c => Path.GetFileName(c).Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (copy is null)
+            {
+                states.Add(new ScriptState(name, "missing", null, bundledVersion, null));
+                continue;
+            }
+
+            var copyText = File.ReadAllText(Path.Combine(worktree, copy));
+            var copyVersion = ScriptVersion(copyText);
+            var order = CompareVersions(copyVersion, bundledVersion);
+            var state = order < 0 ? "older"
+                : order > 0 ? "newer"
+                : Normalize(copyText) == Normalize(bundledText) ? "current"
+                : "modified";
+            states.Add(new ScriptState(name, state, copyVersion, bundledVersion, copy));
+        }
+
+        return states;
+    }
+
+    private static string? ScriptVersion(string text)
+    {
+        var match = VersionLine().Match(text);
+        return match.Success ? match.Groups[1].Value : WorkflowLine().IsMatch(text) ? "1.0.0" : null;
+    }
+
+    /// <summary>A script without a version line counts as older than any versioned one.</summary>
+    private static int CompareVersions(string? a, string? b)
+    {
+        if (a is null || b is null)
+        {
+            return a is null && b is null ? 0 : a is null ? -1 : 1;
+        }
+
+        return Version.Parse(a).CompareTo(Version.Parse(b));
+    }
+
+    private static string Normalize(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal).TrimEnd();
 }
