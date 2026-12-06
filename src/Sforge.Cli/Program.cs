@@ -92,7 +92,7 @@ public static class Program
                 {
                     "spec" => Write(WorkshopCommands.CheckSpec(cwd), parsed, stdout, stderr),
                     "pr" => Write(PrCommands.Check(cwd), parsed, stdout, stderr),
-                    "automation-id" => NotYet(stderr, "check automation-id", "M7"),
+                    "automation-id" => Write(Sforge.Core.Checks.AutomationIdCheck.Run(cwd, parsed.Option("base"), parsed.Flag("all")), parsed, stdout, stderr),
                     _ => UsageError(stderr, "Usage: sforge check spec"),
                 };
             case "lint":
@@ -182,6 +182,16 @@ public static class Program
             case ("claude", "pre-edit"):
             {
                 var output = LockCommands.PreEdit(stdin.ReadToEnd());
+                if (output is not null)
+                {
+                    stdout.WriteLine(output);
+                }
+
+                return ExitCodes.Ok;
+            }
+            case ("claude", "post-edit"):
+            {
+                var output = Sforge.Core.Checks.AutomationIdCheck.AfterEdit(stdin.ReadToEnd());
                 if (output is not null)
                 {
                     stdout.WriteLine(output);
@@ -298,6 +308,7 @@ public static class Program
           state set <idle|running|waiting>                 Set the agent state of this workshop
           phase set <phase>                                Set the phase in the req file of this workshop
           check spec                                       Run the spec gate on this workshop's req file
+          check automation-id [--base <ref>] [--all]      WPF controls need an AutomationId (changed lines only)
           lint playbooks [--plugin <folder>]               Check the forge playbooks of the sforge plugin
           target                                           Check, run, and commit the target tests (starts the lock)
           lock check [--staged|--head] [--base <ref>] [--message-file <file>] | lock list
