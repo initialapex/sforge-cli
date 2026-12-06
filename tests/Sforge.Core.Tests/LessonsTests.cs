@@ -330,6 +330,18 @@ public sealed class LessonsTests : IDisposable
         Assert.False(Directory.Exists(folder) && Directory.EnumerateFiles(folder).Any());
     }
 
+    [Fact]
+    [Trait("AC", "lessons.session-rule")]
+    public void TheSessionRules_SayToRecordCorrections()
+    {
+        var json = Hooks.SessionContext.Build(_repo.Root, @"C:\tools\sforge.exe")!;
+        var text = System.Text.Json.Nodes.JsonNode.Parse(json)!["hookSpecificOutput"]!["additionalContext"]!.GetValue<string>();
+
+        Assert.Contains("declines a confirmation", text);
+        Assert.Contains("\"C:/tools/sforge.exe\" lessons add", text);
+        Assert.Contains("/sforge:lessons", text);
+    }
+
     private Lesson Event(string id, string task, string kind, string scope, DateTimeOffset time,
         string what = "something went wrong", string? fix = null) =>
         new(id, time, _repo.Root, task, "developer", kind, scope, what, null, fix);
