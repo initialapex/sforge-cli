@@ -131,11 +131,16 @@ public static class SetupService
         }
 
         // How the repository is versioned; a toolchain without a version source gets the git-version proposal.
-        var versioning = VersionCheck.Inspect(root, settings, null);
+        var versioning = VersionCheck.Inspect(root, settings, null, VersionCheck.DefaultPackageScriptsFolder());
         if (versioning.Propose is not null)
         {
             message += $"\nVersioning: {string.Join(", ", versioning.Toolchains)} found and the version has no source: " +
                        "propose taking it from git tags (git-version) as a chore task.";
+        }
+
+        if (versioning.Package.Propose is not null)
+        {
+            message += $"\nPackage: the project builds binaries and has no package script: propose the release package script (release-package) as a chore task.";
         }
 
         return Outcome.Ok(message, new { root, actions, warnings, setupWorkshop = workshopData, platform = settings.Platform, versioning });
