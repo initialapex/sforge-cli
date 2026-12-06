@@ -7,6 +7,9 @@ using Sforge.Core.Repo;
 
 namespace Sforge.Core.Release;
 
+/// <summary>The outcome data of <c>release plan</c>.</summary>
+public sealed record ReleaseRecommendation(string? LastTag, string Recommended, string Reason, IReadOnlyList<ReleaseEntry> Entries, string Changelog);
+
 /// <summary>One change merged since the last release.</summary>
 public sealed record ReleaseEntry(string Type, string Title, bool Breaking, string Commit);
 
@@ -79,7 +82,7 @@ public static partial class ReleasePlan
             : "fixes and other changes only";
         return Outcome.Ok(
             $"Last release: {lastTag ?? "none"}. Recommended: v{version} ({reason}; {entries.Count} change(s) since). The developer decides the version.\n\n{changelog}",
-            new { lastTag, recommended = version, reason, entries, changelog });
+            new ReleaseRecommendation(lastTag, version, reason, entries, changelog));
     }
 
     private static (int, int, int) Parse(string tag)

@@ -1,0 +1,367 @@
+using System.Text;
+using System.Text.RegularExpressions;
+using Sforge.Core.Config;
+using Sforge.Core.Git;
+using Sforge.Core.Repo;
+using Sforge.Core.Tasks;
+
+namespace Sforge.Core.Release;
+
+/// <summary>
+/// The release flow (W-12, W-12a): <c>release start</c> opens a <c>release/vX.Y.Z</c> workshop with the version
+/// set and the changelog written; <c>release tag</c> tags pre-releases; <c>release finish</c> merges a release or
+/// hotfix into main, tags it, merges it back into develop, pushes, and cleans up. Finishing is class A: without
+/// <c>--yes</c> it only lists the actions.
+/// </summary>
+public static partial class ReleaseService
+{
+    [GeneratedRegex(@"^\d+\.\d+\.\d+$")]
+    private static partial Regex VersionPattern();
+
+    [GeneratedRegex(@"^(release|hotfix)/v(\d+\.\d+\.\d+)$")]
+    private static partial Regex ReleaseBranch();
+
+    [GeneratedRegex("\"version\"\\s*:\\s*\"[^\"]*\"")]
+    private static partial Regex JsonVersion();
+
+    public static Outcome Start(string directory, string? version, DateTimeOffset now)
+    {
+        var location = RepoLocation.Find(directory);
+        if (location is null)
+        {
+            return Outcome.Error($"{directory} is not inside a git repository.");
+        }
+
+        var root = location.MainRoot;
+        if (version is null || !VersionPattern().IsMatch(version.TrimStart('v')))
+        {
+            var plan = ReleasePlan.Run(root, null, DateOnly.FromDateTime(now.Date));
+            return Outcome.Error("release start needs --version X.Y.Z; the developer decides it (class B).\n" + plan.Message, plan.Data);
+        }
+
+        version = version.TrimStart('v');
+        var config = SforgeConfig.Locate(root);
+        var git = new GitRunner(root);
+        var branch = $"release/v{version}";
+        var open = TaskService.FindWorkshops(root).FirstOrDefault(w => w.Branch.StartsWith("release/", StringComparison.Ordinal));
+        if (open is not null)
+        {
+            return Outcome.Error($"The release {open.Branch} is still open in {open.Path}. Finish or abandon it first.");
+        }
+
+        if (git.HasRemote(config.Remote))
+        {
+            git.TryRun("fetch", "--quiet", config.Remote);
+        }
+
+        if (git.BranchExists(branch) || git.RemoteBranchExists(config.Remote, branch) || git.TryRun("rev-parse", "--verify", "--quiet", $"refs/tags/v{version}").Success)
+        {
+            return Outcome.Error($"{branch} or the tag v{version} already exists.");
+        }
+
+        var (baseRef, baseError) = TaskService.ResolveBase(git, config);
+        if (baseRef is null)
+        {
+            return Outcome.Error(baseError!);
+        }
+
+        var id = TaskId.Create(DateOnly.FromDateTime(now.Date), $"release-v{version.Replace('.', '-')}");
+        var worktree = Path.Combine(root, config.WorktreeRoot.Replace('/', Path.DirectorySeparatorChar), id.Value);
+        git.Run("worktree", "add", "--no-track", "-b", branch, worktree, baseRef);
+
+        // The version and the changelog, derived from what was merged (derive instead of sync).
+        var task = new GitRunner(worktree);
+        var changed = new List<string>();
+        foreach (var file in config.VersionFiles)
+        {
+            var path = Path.Combine(worktree, file);
+            if (File.Exists(path))
+            {
+                var text = File.ReadAllText(path);
+                var updated = JsonVersion().Replace(text, $"\"version\": \"{version}\"", 1);
+                if (updated != text)
+                {
+                    File.WriteAllText(path, updated);
+                    changed.Add(file);
+                }
+            }
+        }
+
+        var section = ReleasePlan.Changelog(version, DateOnly.FromDateTime(now.Date),
+            ReleasePlan.Entries(task, LastRelease(task, config) is { } last ? $"{last}..HEAD" : "HEAD"));
+        var changelogPath = Path.Combine(worktree, config.Changelog);
+        var existing = File.Exists(changelogPath) ? File.ReadAllText(changelogPath).Replace("\r\n", "\n") : "# Changelog\n";
+        File.WriteAllText(changelogPath, InsertSection(existing, section));
+        changed.Add(config.Changelog);
+
+        task.Run(["add", .. changed]);
+        task.Run("commit", "-q", "-m", $"chore(release): v{version}", "-m", $"Sforge-Task: {id.Value}");
+
+        var workshop = new Workshop(worktree);
+        Directory.CreateDirectory(workshop.LocalFolder);
+        File.WriteAllText(Path.Combine(workshop.LocalFolder, ".gitignore"), "*\n");
+        File.WriteAllText(workshop.ReqPath, ReqFile.CreateSkeleton(id, TaskType.Chore, $"Release v{version}", branch, baseRef, now)
+            .Replace("type: chore", "type: release")
+            .Replace("phase: spec", "phase: verify")
+            .Replace("## Goal\n\n", $"## Goal\n\nRelease v{version}: verify every case of the feature map, fix only what blocks the release, then finish.\n"));
+        StateFile.Write(workshop.StatePath, AgentState.Idle, now);
+
+        return Outcome.Ok($"Started {branch} in {worktree}: set the version in {string.Join(", ", changed)}. Review the changelog, verify, then run sforge release finish.",
+            new { branch, worktree, version, changed, changelog = section });
+    }
+
+    /// <summary>Tags the next pre-release: alpha or beta on develop, rc on the open release branch.</summary>
+    public static Outcome Tag(string directory, string kind, DateOnly today)
+    {
+        if (kind is not ("alpha" or "beta" or "rc"))
+        {
+            return Outcome.Error("release tag takes alpha, beta, or rc.");
+        }
+
+        var location = RepoLocation.Find(directory);
+        if (location is null)
+        {
+            return Outcome.Error($"{directory} is not inside a git repository.");
+        }
+
+        var config = SforgeConfig.Locate(location.MainRoot);
+        var git = new GitRunner(location.MainRoot);
+        string target;
+        string version;
+        if (kind == "rc")
+        {
+            var release = TaskService.FindWorkshops(location.MainRoot).FirstOrDefault(w => w.Branch.StartsWith("release/v", StringComparison.Ordinal));
+            if (release is null)
+            {
+                return Outcome.Error("An rc tag goes on an open release branch; start one with sforge release start.");
+            }
+
+            target = release.Branch;
+            version = release.Branch["release/v".Length..];
+        }
+        else
+        {
+            target = config.BaseBranch;
+            version = (ReleasePlan.Run(location.MainRoot, null, today).Data as ReleaseRecommendation)?.Recommended ?? "0.1.0";
+        }
+
+        var prefix = $"v{version}-{kind}.";
+        var number = git.Run("tag", "--list", prefix + "*").Output.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(t => int.TryParse(t.Trim()[prefix.Length..], System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var n) ? n : 0)
+            .DefaultIfEmpty(0).Max() + 1;
+        var tag = $"{prefix}{number}";
+        git.Run("tag", "-a", tag, "-m", $"Pre-release {tag}", target);
+        return Outcome.Ok($"Tagged {tag} on {target}. Push it with: git push {config.Remote} {tag} (a pre-release tag needs no confirmation).",
+            new { tag, target });
+    }
+
+    /// <summary>Lists, or with <paramref name="confirmed"/> runs, the class A actions that finish a release or hotfix.</summary>
+    public static Outcome Finish(string directory, bool confirmed)
+    {
+        var location = RepoLocation.Find(directory);
+        if (location is null)
+        {
+            return Outcome.Error($"{directory} is not inside a git repository.");
+        }
+
+        // Inside a workshop: that one. In the main checkout: the only open release or hotfix workshop.
+        var workshop = new Workshop(location.WorktreeTop);
+        if (!workshop.IsWorkshop)
+        {
+            var open = TaskService.FindWorkshops(location.MainRoot).Where(w => ReleaseBranch().IsMatch(w.Branch)).ToList();
+            if (open.Count != 1)
+            {
+                return Outcome.Error(open.Count == 0
+                    ? "No release or hotfix workshop is open."
+                    : "Several release or hotfix workshops are open; run release finish inside one: " + string.Join(", ", open.Select(w => w.Path)));
+            }
+
+            workshop = new Workshop(open[0].Path);
+        }
+
+        var root = location.MainRoot;
+        var config = SforgeConfig.Locate(root);
+        var task = new GitRunner(workshop.WorktreePath);
+        var branch = task.CurrentBranch() ?? string.Empty;
+        var match = ReleaseBranch().Match(branch);
+        if (!match.Success)
+        {
+            return Outcome.Error($"{branch} is not a release/vX.Y.Z or hotfix/vX.Y.Z branch.");
+        }
+
+        var version = match.Groups[2].Value;
+        var tag = $"v{version}";
+        var problems = new List<string>();
+        if (task.Run("status", "--porcelain").Output.Length > 0)
+        {
+            problems.Add("The workshop has uncommitted changes.");
+        }
+
+        var changelog = Path.Combine(workshop.WorktreePath, config.Changelog);
+        if (!File.Exists(changelog) || !File.ReadAllText(changelog).Contains($"## {tag} ", StringComparison.Ordinal))
+        {
+            problems.Add($"{config.Changelog} has no section for {tag}.");
+        }
+
+        if (problems.Count > 0)
+        {
+            return Outcome.Error("The release cannot finish yet:\n- " + string.Join("\n- ", problems));
+        }
+
+        var remote = new GitRunner(root).HasRemote(config.Remote);
+        var steps = new List<string>
+        {
+            $"merge {branch} into {config.MainBranch} (--no-ff)",
+            $"tag {tag} on {config.MainBranch}",
+            $"merge {branch} into {config.BaseBranch} (--no-ff)",
+        };
+        if (remote)
+        {
+            steps.Add($"push {config.MainBranch}, {config.BaseBranch}, and {tag} to {config.Remote}");
+        }
+
+        steps.Add($"remove the workshop and the branch {branch}" + (remote ? " (also on the remote)" : string.Empty));
+        if (!confirmed)
+        {
+            return Outcome.NeedsConfirmation(
+                $"Finishing {tag} does these class A actions:\n- " + string.Join("\n- ", steps) + "\nAsk the developer; run again with --yes.",
+                new { tag, steps });
+        }
+
+        var git = new GitRunner(root);
+        var trailer = $"Sforge-Task: {ReqFile.Load(workshop.ReqPath).Id}";
+        var merged = MergeInto(git, config.MainBranch, branch, $"Merge branch '{branch}' into {config.MainBranch}", trailer)
+                     ?? Tagged(git, config.MainBranch, tag)
+                     ?? MergeInto(git, config.BaseBranch, branch, $"Merge branch '{branch}' into {config.BaseBranch}", trailer);
+        if (merged is not null)
+        {
+            return Outcome.Error(merged);
+        }
+
+        if (remote)
+        {
+            git.Run("push", "-q", config.Remote, config.MainBranch, config.BaseBranch, tag);
+        }
+
+        if (remote && git.RemoteBranchExists(config.Remote, branch))
+        {
+            git.TryRun("push", "-q", config.Remote, "--delete", branch);
+        }
+
+        // Windows refuses to delete a folder that is a process's current directory, such as the shell that ran
+        // this command inside the workshop, and a failed remove leaves a half-deleted folder. So when run inside
+        // the workshop, keep it whole for sforge close; the release itself is done by now.
+        var done = $"Released {tag}:\n- " + string.Join("\n- ", steps.Take(steps.Count - 1));
+        var id = ReqFile.Load(workshop.ReqPath).Id;
+        if (IsInside(location.WorktreeTop, workshop.WorktreePath))
+        {
+            return Outcome.Ok($"{done}\nThe workshop was kept because this command ran inside it. From the main checkout ({root}), run: sforge close {id}",
+                new { tag, steps, cleanup = $"sforge close {id}" });
+        }
+
+        var removed = git.TryRun("worktree", "remove", "--force", workshop.WorktreePath);
+        if (!removed.Success)
+        {
+            return Outcome.Ok($"{done}\nRemoving the workshop failed ({removed.StdErr.Trim()}). Close what uses it, then from {root} run:\n" +
+                $"  git worktree remove --force \"{workshop.WorktreePath}\"\n  git branch -D {branch}",
+                new { tag, steps });
+        }
+
+        git.Run("branch", "-D", branch);
+        return Outcome.Ok($"Released {tag}:\n- " + string.Join("\n- ", steps), new { tag, steps });
+    }
+
+    /// <summary>Merges <paramref name="source"/> into <paramref name="target"/> where target is checked out, or in a temporary worktree.</summary>
+    private static string? MergeInto(GitRunner git, string target, string source, string message, string trailer)
+    {
+        return WithCheckout(git, target, checkout =>
+        {
+            var result = checkout.TryRun("merge", "--no-ff", "-q", "-m", message, "-m", trailer, source);
+            if (result.Success)
+            {
+                return null;
+            }
+
+            checkout.TryRun("merge", "--abort");
+            return $"Merging {source} into {target} stopped; nothing was pushed. Fix the cause by hand, then run release finish again (merges and the tag already done are kept).\n{result.StdErr.Trim()}";
+        });
+    }
+
+    private static string? Tagged(GitRunner git, string branch, string tag)
+    {
+        // A finish that stopped after tagging is run again: keep the tag when it is already on the branch.
+        if (git.TryRun("rev-parse", "--verify", "--quiet", $"refs/tags/{tag}").Success)
+        {
+            return git.IsAncestor(tag, branch) ? null : $"The tag {tag} already exists but is not on {branch}.";
+        }
+
+        var result = git.TryRun("tag", "-a", tag, "-m", $"Release {tag}", branch);
+        return result.Success ? null : $"Tagging {tag} failed: {result.StdErr.Trim()}";
+    }
+
+    /// <summary>Runs <paramref name="action"/> in the worktree that has <paramref name="branch"/> checked out, or in a temporary one.</summary>
+    private static string? WithCheckout(GitRunner git, string branch, Func<GitRunner, string?> action)
+    {
+        var porcelain = git.Run("worktree", "list", "--porcelain").Output.Split('\n');
+        string? path = null;
+        for (var i = 0; i < porcelain.Length; i++)
+        {
+            if (porcelain[i].StartsWith("worktree ", StringComparison.Ordinal))
+            {
+                path = porcelain[i]["worktree ".Length..].Trim();
+            }
+            else if (porcelain[i].Trim() == $"branch refs/heads/{branch}" && path is not null)
+            {
+                var existing = new GitRunner(path);
+                if (existing.Run("status", "--porcelain", "--untracked-files=no").Output.Length > 0)
+                {
+                    return $"{branch} is checked out in {path} with uncommitted changes; commit or stash them first.";
+                }
+
+                return action(existing);
+            }
+        }
+
+        var temp = Path.Combine(Path.GetTempPath(), "sforge-release-" + Guid.NewGuid().ToString("N")[..8]);
+        git.Run("worktree", "add", "-q", temp, branch);
+        try
+        {
+            return action(new GitRunner(temp));
+        }
+        finally
+        {
+            git.TryRun("worktree", "remove", "--force", temp);
+        }
+    }
+
+    private static string? LastRelease(GitRunner git, SforgeConfig config) =>
+        git.TryRun("tag", "--merged", "HEAD", "--list", "v*", "--sort=-v:refname").Output
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(t => t.Trim())
+            .FirstOrDefault(t => Regex.IsMatch(t, @"^v\d+\.\d+\.\d+$"));
+
+    private static bool IsInside(string path, string folder)
+    {
+        var full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var root = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        return full.StartsWith(root, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Puts the new section after the changelog's title, above earlier releases.</summary>
+    internal static string InsertSection(string changelog, string section)
+    {
+        var lines = changelog.Split('\n').ToList();
+        var titleIndex = lines.FindIndex(l => l.StartsWith("# ", StringComparison.Ordinal));
+        var insertAt = titleIndex < 0 ? 0 : titleIndex + 1;
+        var sb = new StringBuilder();
+        sb.Append(string.Join("\n", lines.Take(insertAt)).TrimEnd('\n'));
+        sb.Append(insertAt > 0 ? "\n\n" : string.Empty).Append(section.TrimEnd('\n')).Append("\n");
+        var rest = string.Join("\n", lines.Skip(insertAt)).Trim('\n');
+        if (rest.Length > 0)
+        {
+            sb.Append('\n').Append(rest).Append('\n');
+        }
+
+        return sb.ToString();
+    }
+}

@@ -24,7 +24,7 @@ public static partial class GuardRules
     /// <summary>Words that at least one rule needs to see. A command without any of them is class C.</summary>
     private static readonly string[] TriggerWords =
     [
-        "push", "branch", "gh", "glab", "abandon", "efuse", "erase", "encrypted", "secure",
+        "push", "branch", "gh", "glab", "abandon", "finish", "efuse", "erase", "encrypted", "secure",
         "-ob", "--optionbytes", "-e", "recover",
     ];
 
@@ -64,6 +64,11 @@ public static partial class GuardRules
                     if (args.FirstOrDefault() == "abandon" && args.Contains("--yes"))
                     {
                         findings.Add(new("sforge-abandon", "Abandoning a task deletes its branch and unmerged commits (W-07a)."));
+                    }
+
+                    if (args.FirstOrDefault() == "release" && args.ElementAtOrDefault(1) == "finish" && args.Contains("--yes"))
+                    {
+                        findings.Add(new("sforge-release-finish", "Finishing a release merges into main and develop, tags it, and pushes (W-12)."));
                     }
 
                     break;

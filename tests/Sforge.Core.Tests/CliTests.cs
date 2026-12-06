@@ -23,6 +23,28 @@ public class CliTests
     }
 
     [Fact]
+    public void VersionOption_AfterACommandIsAnOption()
+    {
+        var parsed = Arguments.Parse(["start", "--type", "hotfix", "--name", "crash", "--version", "1.2.3"]);
+        Assert.Equal("1.2.3", parsed.Option("version"));
+        Assert.Equal(["start"], parsed.Positional);
+        Assert.Equal(["--version"], Arguments.Parse(["--version"]).Positional);
+    }
+
+    [Fact]
+    public void ReleaseStart_TakesTheVersionFromTheCommandLine()
+    {
+        using var repo = new TempRepo();
+        repo.SetUpSforge();
+        repo.Git.Run("tag", "v0.1.0", "main");
+
+        var (code, output, error) = Run(repo.Root, string.Empty, "release", "start", "--version", "0.2.0");
+
+        Assert.True(code == 0, error);
+        Assert.Contains("Started release/v0.2.0", output);
+    }
+
+    [Fact]
     public void UnknownCommand_IsAUsageError() =>
         Assert.Equal(ExitCodes.Usage, Run(Environment.CurrentDirectory, string.Empty, "frobnicate").Code);
 

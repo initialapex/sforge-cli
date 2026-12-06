@@ -20,7 +20,8 @@ public sealed class Arguments
         for (var i = 0; i < args.Count; i++)
         {
             var arg = args[i];
-            if (!arg.StartsWith("--", StringComparison.Ordinal) || arg == "--" || arg == "--version")
+            // "sforge --version" prints the version; elsewhere --version is an option (start, release, serial).
+            if (!arg.StartsWith("--", StringComparison.Ordinal) || arg == "--" || (arg == "--version" && i == 0))
             {
                 result.Positional.Add(arg);
                 continue;

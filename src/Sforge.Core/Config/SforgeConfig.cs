@@ -39,6 +39,15 @@ public sealed class SforgeConfig
     /// </summary>
     public string? TestCommand { get; set; }
 
+    /// <summary>
+    /// Files whose top-level <c>"version"</c> value the release flow sets to the new version, for example
+    /// <c>.claude-plugin/plugin.json</c> or <c>package.json</c> (relative to the repository root).
+    /// </summary>
+    public List<string> VersionFiles { get; set; } = [];
+
+    /// <summary>The changelog the release flow writes the new section into.</summary>
+    public string Changelog { get; set; } = "CHANGELOG.md";
+
     /// <summary>Branches that need developer confirmation before a push (T0-2, W-07b).</summary>
     [JsonIgnore]
     public IReadOnlyList<string> ProtectedBranches => [BaseBranch, MainBranch];
@@ -47,6 +56,9 @@ public sealed class SforgeConfig
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         WriteIndented = true,
+
+        // The file is committed; the same line endings on every machine keep diffs clean.
+        NewLine = "\n",
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         ReadCommentHandling = JsonCommentHandling.Skip,
         AllowTrailingCommas = true,
