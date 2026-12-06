@@ -4,3 +4,7 @@ artifacts/
 TestResults/
 *.user
 .vs/
+
+# sforge: local task worktrees and workshop files (never committed)
+/.claude/worktrees/
+.sforge/
