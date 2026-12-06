@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using Sforge.Core.Config;
 using Sforge.Core.Git;
+using Sforge.Core.Locking;
 using Sforge.Core.Repo;
 
 namespace Sforge.Core.Versioning;
@@ -13,7 +14,7 @@ public sealed record ScriptState(string Name, string State, string? CopyVersion,
 
 /// <summary>Where a repository's version comes from and what builds it.</summary>
 /// <param name="Toolchains">msbuild, esp-idf, firmware: the toolchains whose files are tracked.</param>
-/// <param name="Source">git-version (the generator scripts are tracked), files (versionFiles), or none.</param>
+/// <param name="Source">files (versionFiles are listed), git-version (the generator scripts are tracked), or none.</param>
 /// <param name="Propose">git-version when a toolchain is found and the version has no source; otherwise null.</param>
 public sealed record VersionReport(IReadOnlyList<string> Toolchains, string Source, IReadOnlyList<ScriptState> Scripts, string? Propose);
 
@@ -47,11 +48,15 @@ public static partial class VersionCheck
 
         var toolchains = DetectToolchains(worktree, files);
         var copies = files.Where(f => IsGeneratorFile(Path.GetFileName(f), bundledScripts)).ToList();
-        var source = copies.Any(f => Path.GetFileName(f).Equals(GeneratorScript, StringComparison.OrdinalIgnoreCase)) ? "git-version"
-            : config.VersionFiles.Count > 0 ? "files"
+        var hasGenerator = copies.Any(f => Path.GetFileName(f).Equals(GeneratorScript, StringComparison.OrdinalIgnoreCase));
+
+        // Declared version files name the source: a repository may ship the scripts without using them. The
+        // scripts are still compared, so a repository that uses both keeps the warning about old copies.
+        var source = config.VersionFiles.Count > 0 ? "files"
+            : hasGenerator ? "git-version"
             : "none";
 
-        var scripts = source == "git-version" && bundledScripts is not null && Directory.Exists(bundledScripts)
+        var scripts = hasGenerator && bundledScripts is not null && Directory.Exists(bundledScripts)
             ? CompareScripts(worktree, copies, bundledScripts, toolchains)
             : [];
         var propose = toolchains.Count > 0 && source == "none" ? "git-version" : null;
@@ -117,6 +122,9 @@ public static partial class VersionCheck
 
     private static List<string> DetectToolchains(string worktree, List<string> files)
     {
+        // A test project does not build the product, so it does not need a version.
+        var msBuildFiles = files.Where(TestScope.IsMsBuildFile).ToDictionary(f => f, f => ReadOrNull(Path.Combine(worktree, f)), StringComparer.Ordinal);
+        var scope = TestScope.FromFiles(files, msBuildFiles, null);
         var found = new SortedSet<string>(StringComparer.Ordinal);
         foreach (var file in files)
         {
@@ -124,7 +132,11 @@ public static partial class VersionCheck
             switch (Path.GetExtension(name).ToLowerInvariant())
             {
                 case ".csproj" or ".vcxproj":
-                    found.Add("msbuild");
+                    if (!scope.IsTestProject(file))
+                    {
+                        found.Add("msbuild");
+                    }
+
                     break;
                 case ".uvprojx" or ".uvproj" or ".ioc" or ".ewp":
                     found.Add("firmware");
@@ -142,6 +154,18 @@ public static partial class VersionCheck
         }
 
         return [.. found];
+    }
+
+    private static string? ReadOrNull(string path)
+    {
+        try
+        {
+            return File.Exists(path) ? File.ReadAllText(path) : null;
+        }
+        catch (IOException)
+        {
+            return null;
+        }
     }
 
     private static bool IsEspIdfProject(string cmakeLists)

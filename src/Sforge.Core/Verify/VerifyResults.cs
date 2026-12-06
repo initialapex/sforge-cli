@@ -26,6 +26,11 @@ public sealed class VerifyResults
 
     public static IReadOnlyList<string> ResultValues { get; } = ["PASS", "PASS+NOTES", "FAIL", "INCONCLUSIVE"];
 
+    /// <summary>Who recorded a result: the developer, the verifier subagent, or the main session (the default).</summary>
+    public static IReadOnlyList<string> Recorders { get; } = ["developer", "verifier", "session"];
+
+    public const string DefaultRecorder = "session";
+
     public int Version { get; set; } = CurrentVersion;
 
     public List<CaseResult> Results { get; set; } = [];
@@ -65,6 +70,12 @@ public sealed class VerifyResults
             return Outcome.Error($"Unknown result '{result}'. Use {string.Join(", ", ResultValues)}.");
         }
 
+        var who = (by ?? DefaultRecorder).ToLowerInvariant();
+        if (!Recorders.Contains(who))
+        {
+            return Outcome.Error($"Unknown --by '{by}'. Use {string.Join(", ", Recorders)} ({DefaultRecorder} when --by is left out).");
+        }
+
         var workshop = WorkshopCommands.Find(directory);
         if (workshop is null)
         {
@@ -79,7 +90,6 @@ public sealed class VerifyResults
         }
 
         var level = entry.Field("level") ?? "auto";
-        var who = by ?? "verifier";
         if (level == "manual" && IsPass(normalized) && who != "developer")
         {
             return Outcome.Error($"'{caseId}' is a manual case: only the developer can pass it. Record it with --by developer after they confirm.");

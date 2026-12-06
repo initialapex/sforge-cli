@@ -40,6 +40,13 @@ public sealed class SforgeConfig
     public string? TestCommand { get; set; }
 
     /// <summary>
+    /// Globs (relative to the repository root; <c>**</c>, <c>*</c>, <c>?</c>; a folder covers its files) of the test
+    /// code that the test lock reads. Empty: C# files of test projects, and path segments containing "test"
+    /// outside every project folder (<see cref="Locking.TestScope"/>).
+    /// </summary>
+    public List<string>? TestPaths { get; set; }
+
+    /// <summary>
     /// Files whose top-level <c>"version"</c> value the release flow sets to the new version, for example
     /// <c>.claude-plugin/plugin.json</c> or <c>package.json</c> (relative to the repository root).
     /// </summary>
