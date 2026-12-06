@@ -7,7 +7,7 @@ namespace Sforge.Cli;
 public sealed class Arguments
 {
     private static readonly HashSet<string> Switches =
-        ["json", "yes", "replace-hooks-path", "help", "staged", "head"];
+        ["json", "yes", "replace-hooks-path", "help", "staged", "head", "all"];
 
     private readonly Dictionary<string, string> _options = new(StringComparer.Ordinal);
     private readonly HashSet<string> _flags = new(StringComparer.Ordinal);
