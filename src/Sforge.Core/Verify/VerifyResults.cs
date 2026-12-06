@@ -94,6 +94,7 @@ public sealed class VerifyResults
         var results = Load(workshop);
         results.Results.Add(new CaseResult(caseId, level, normalized, commit, who, evidence, note, now));
         results.Save(workshop);
+        Lessons.LessonCommands.RecordVerification(workshop.WorktreePath, caseId, normalized, note, now, lessonsRoot);
         return Outcome.Ok($"{caseId}: {normalized} at {commit[..7]} (by {who}).", new { caseId, result = normalized, commit });
     }
 }

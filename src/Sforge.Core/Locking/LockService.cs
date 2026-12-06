@@ -75,6 +75,12 @@ public static partial class LockService
     public static IReadOnlyList<string> UnlocksInMessage(string message) =>
         UnlockLine().Matches(message.Replace("\r\n", "\n")).Select(m => m.Groups[1].Value.Trim()).ToList();
 
+    /// <summary>Unlock trailers with their reasons, for the lessons store.</summary>
+    public static IReadOnlyList<(string Item, string Reason)> UnlocksWithReasons(string message) =>
+        UnlockLine().Matches(message.Replace("\r\n", "\n"))
+            .Select(m => (m.Groups[1].Value.Trim(), m.Groups[2].Value.Trim()))
+            .ToList();
+
     /// <summary>The locked items at the baseline: the target commit, with agreed unlocks re-baselined.</summary>
     public static Dictionary<string, LockedItem> BaselineItems(GitRunner git, LockBaseline baseline)
     {

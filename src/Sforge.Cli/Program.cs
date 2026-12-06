@@ -4,6 +4,7 @@ using System.Text.Json;
 using Sforge.Core;
 using Sforge.Core.Guard;
 using Sforge.Core.Hooks;
+using Sforge.Core.Lessons;
 using Sforge.Core.Lint;
 using Sforge.Core.Locking;
 using Sforge.Core.Setup;
@@ -117,6 +118,8 @@ public static class Program
                     ? Write(VerifyResults.Record(cwd, parsed.Positional[2], parsed.Positional[3], parsed.Option("by"),
                         parsed.Option("evidence"), parsed.Option("note"), DateTimeOffset.Now), parsed, stdout, stderr)
                     : UsageError(stderr, "Usage: sforge verify record <case id> <PASS|PASS+NOTES|FAIL|INCONCLUSIVE> [--evidence <path>] [--note \"...\"] [--by developer]");
+            case "lessons":
+                return RunLessons(parsed, cwd, stdout, stderr);
             case "pr":
                 return parsed.Positional.ElementAtOrDefault(1) == "body"
                     ? Write(PrCommands.Body(cwd), parsed, stdout, stderr)
@@ -247,6 +250,29 @@ public static class Program
         return Write(outcome, parsed, stdout, stderr);
     }
 
+    /// <summary><c>sforge lessons add | list | export</c> (T6).</summary>
+    private static int RunLessons(Arguments parsed, string cwd, TextWriter stdout, TextWriter stderr)
+    {
+        var root = LessonStore.DefaultRoot();
+        switch (parsed.Positional.ElementAtOrDefault(1))
+        {
+            case "add":
+                return Write(LessonCommands.Add(cwd, root,
+                    new LessonInput(parsed.Option("kind"), parsed.Option("scope"), parsed.Option("what"), parsed.Option("where"), parsed.Option("fix")),
+                    DateTimeOffset.Now), parsed, stdout, stderr);
+            case "list":
+                return Write(LessonCommands.List(cwd, root, parsed.Option("task")), parsed, stdout, stderr);
+            case "export" when parsed.Option("to") is { } folder:
+                return Write(LessonCommands.Export(root, Path.GetFullPath(folder, cwd), parsed.Flag("dry-run"), DateTimeOffset.Now),
+                    parsed, stdout, stderr);
+            default:
+                return UsageError(stderr,
+                    LessonCommands.AddUsage + "\n" +
+                    "       sforge lessons list [--task <id>]\n" +
+                    "       sforge lessons export --to <folder> [--dry-run]");
+        }
+    }
+
     /// <summary>Hook entry points: <c>hook claude pre-tool-use</c>, <c>hook claude state &lt;state&gt;</c>, <c>hook git commit-msg &lt;file&gt;</c>.</summary>
     private static int RunHook(Arguments parsed, TextReader stdin, TextWriter stdout, TextWriter stderr, string cwd)
     {
@@ -319,10 +345,18 @@ public static class Program
                 }
 
                 // Git layer of the test lock (P-04): staged changes to locked items need an unlock trailer.
-                var locked = LockCommands.Check(cwd, LockCheckMode.Staged, null, Path.GetFullPath(file, cwd));
+                var messageFile = Path.GetFullPath(file, cwd);
+                var locked = LockCommands.Check(cwd, LockCheckMode.Staged, null, messageFile);
                 if (locked.ExitCode != ExitCodes.Ok)
                 {
                     stderr.WriteLine("sforge: " + locked.Message);
+                    return locked.ExitCode;
+                }
+
+                // An accepted unlock is a lesson: a locked test had to change (T6-5).
+                if (File.Exists(messageFile))
+                {
+                    LessonCommands.RecordUnlocks(cwd, File.ReadAllText(messageFile), DateTimeOffset.Now);
                 }
 
                 return locked.ExitCode;
@@ -400,6 +434,10 @@ public static class Program
                                                            Compare locked tests with the target commit
           verify record <case> <result> [--evidence <path>] [--note "..."] [--by developer]
                                                            Record a verification result for HEAD
+          lessons add --kind <slug> --scope <project|sforge> --what "..." [--where "..."] [--fix "..."]
+                                                           Record a correction (kept on this machine only)
+          lessons list [--task <id>]                       This repository's corrections by kind; repeated kinds marked
+          lessons export --to <folder> [--dry-run]         Write the lessons about sforge itself, without project details
           check pr                                         Check that the PR may open
           pr body                                          Draft the PR description into .sforge/pr-body.md
           ui launch | doctor | tree | click | type | select | read | wait | screenshot | close
