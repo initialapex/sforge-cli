@@ -52,7 +52,7 @@ public static partial class VersionCheck
             : "none";
 
         var scripts = source == "git-version" && bundledScripts is not null && Directory.Exists(bundledScripts)
-            ? CompareScripts(worktree, copies, bundledScripts)
+            ? CompareScripts(worktree, copies, bundledScripts, toolchains)
             : [];
         var propose = toolchains.Count > 0 && source == "none" ? "git-version" : null;
         return new VersionReport(toolchains, source, scripts, propose);
@@ -105,13 +105,13 @@ public static partial class VersionCheck
         }
     }
 
-    /// <summary>The scripts the plugin ships: <c>&lt;plugin&gt;/skills/release/scripts</c>, next to <c>&lt;plugin&gt;/tools/sforge.exe</c>.</summary>
+    /// <summary>The scripts the plugin ships: <c>&lt;plugin&gt;/skills/git-version/scripts</c>, next to <c>&lt;plugin&gt;/tools/sforge.exe</c>.</summary>
     public static string? DefaultScriptsFolder()
     {
         var exe = Environment.ProcessPath;
         var tools = exe is null ? null : Path.GetDirectoryName(exe);
         var plugin = tools is null ? null : Path.GetDirectoryName(tools);
-        var folder = plugin is null ? null : Path.Combine(plugin, "skills", "release", "scripts");
+        var folder = plugin is null ? null : Path.Combine(plugin, "skills", "git-version", "scripts");
         return folder is not null && Directory.Exists(folder) ? folder : null;
     }
 
@@ -158,7 +158,8 @@ public static partial class VersionCheck
 
     private static bool IsGeneratorFile(string name, string? bundledScripts)
     {
-        if (name.Equals(GeneratorScript, StringComparison.OrdinalIgnoreCase) || name.Equals("GitVersion.targets", StringComparison.OrdinalIgnoreCase))
+        if (name.Equals(GeneratorScript, StringComparison.OrdinalIgnoreCase) || name.Equals("GitVersion.targets", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("GitVersion.cmake", StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
@@ -166,7 +167,16 @@ public static partial class VersionCheck
         return bundledScripts is not null && File.Exists(Path.Combine(bundledScripts, name));
     }
 
-    private static List<ScriptState> CompareScripts(string worktree, List<string> copies, string bundledScripts)
+    /// <summary>
+    /// The bundled files a repository needs next to the generator: the MSBuild targets for msbuild, the CMake
+    /// helper for esp-idf. Firmware built by an IDE runs the script alone from a pre-build step.
+    /// </summary>
+    private static bool IsRequired(string name, IReadOnlyCollection<string> toolchains) =>
+        name.Equals(GeneratorScript, StringComparison.OrdinalIgnoreCase)
+        || (name.Equals("GitVersion.targets", StringComparison.OrdinalIgnoreCase) && toolchains.Contains("msbuild"))
+        || (name.Equals("GitVersion.cmake", StringComparison.OrdinalIgnoreCase) && toolchains.Contains("esp-idf"));
+
+    private static List<ScriptState> CompareScripts(string worktree, List<string> copies, string bundledScripts, IReadOnlyCollection<string> toolchains)
     {
         var states = new List<ScriptState>();
         foreach (var bundled in Directory.EnumerateFiles(bundledScripts).OrderBy(f => f, StringComparer.Ordinal))
@@ -177,7 +187,12 @@ public static partial class VersionCheck
             var copy = copies.FirstOrDefault(c => Path.GetFileName(c).Equals(name, StringComparison.OrdinalIgnoreCase));
             if (copy is null)
             {
-                states.Add(new ScriptState(name, "missing", null, bundledVersion, null));
+                // A bundled file this repository's toolchains do not use is not reported.
+                if (IsRequired(name, toolchains))
+                {
+                    states.Add(new ScriptState(name, "missing", null, bundledVersion, null));
+                }
+
                 continue;
             }
 

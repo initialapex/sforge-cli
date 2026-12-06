@@ -16,6 +16,7 @@ public sealed class VersionCheckTests : IDisposable
         Directory.CreateDirectory(_bundled);
         File.WriteAllText(Path.Combine(_bundled, "Update-GitVersion.ps1"), Script("sforge-script: Update-GitVersion 1.2.0", "body"));
         File.WriteAllText(Path.Combine(_bundled, "GitVersion.targets"), Script("sforge-script: GitVersion.targets 1.2.0", "targets"));
+        File.WriteAllText(Path.Combine(_bundled, "GitVersion.cmake"), Script("sforge-script: GitVersion.cmake 1.2.0", "cmake"));
     }
 
     public void Dispose()
@@ -130,9 +131,20 @@ public sealed class VersionCheckTests : IDisposable
     [Trait("AC", "version.script-state")]
     public void AMissingCopy_CountsOnlyWhenTheRepositoryUsesTheGenerator()
     {
-        var partial = Repo(("tools/Update-GitVersion.ps1", Script("sforge-script: Update-GitVersion 1.2.0", "body")));
-        var report = VersionCheck.Inspect(partial.Root, SforgeConfig.Locate(partial.Root), _bundled);
-        Assert.Equal("missing", report.Scripts.Single(s => s.Name == "GitVersion.targets").State);
+        var generator = ("tools/Update-GitVersion.ps1", Script("sforge-script: Update-GitVersion 1.2.0", "body"));
+
+        var msbuild = Repo(generator, ("App/App.csproj", "<Project />"));
+        var msbuildStates = States(msbuild);
+        Assert.Equal("missing", msbuildStates["GitVersion.targets"]);
+        Assert.False(msbuildStates.ContainsKey("GitVersion.cmake"));
+
+        var espIdf = Repo(generator, ("CMakeLists.txt", "include($ENV{IDF_PATH}/tools/cmake/project.cmake)\nproject(demo)\n"));
+        var espIdfStates = States(espIdf);
+        Assert.Equal("missing", espIdfStates["GitVersion.cmake"]);
+        Assert.False(espIdfStates.ContainsKey("GitVersion.targets"));
+
+        var firmware = Repo(generator, ("fw.uvprojx", "<Project />"));
+        Assert.Equal(["Update-GitVersion.ps1"], States(firmware).Keys);
 
         var none = Repo(("App/App.csproj", "<Project />"));
         Assert.Empty(VersionCheck.Inspect(none.Root, SforgeConfig.Locate(none.Root), _bundled).Scripts);
