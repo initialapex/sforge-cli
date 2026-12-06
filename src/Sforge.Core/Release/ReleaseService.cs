@@ -118,6 +118,12 @@ public static partial class ReleaseService
         return Outcome.Ok(message, new { branch, worktree, version, changed, changelog = section, versioning, warnings });
     }
 
+    /// <summary>
+    /// <c>release package</c>: runs the package command on a clean tree and reports each zip with its SHA256
+    /// (release-package decisions, 2026-12-07).
+    /// </summary>
+    public static Outcome Package(string directory, string? version) => throw new NotImplementedException();
+
     /// <summary>Tags the next pre-release: alpha or beta on develop, rc on the open release branch.</summary>
     public static Outcome Tag(string directory, string kind, DateOnly today)
     {

@@ -46,7 +46,7 @@ public static class Program
                 stdout.WriteLine(Usage);
                 return command is null ? ExitCodes.Usage : ExitCodes.Ok;
             case "version" when parsed.Positional.ElementAtOrDefault(1) == "check":
-                return Write(Sforge.Core.Versioning.VersionCheck.Run(cwd, parsed.Option("scripts")), parsed, stdout, stderr);
+                return Write(Sforge.Core.Versioning.VersionCheck.Run(cwd, parsed.Option("scripts"), parsed.Option("package-scripts")), parsed, stdout, stderr);
             case "--version" or "version":
                 stdout.WriteLine(Version);
                 return ExitCodes.Ok;
@@ -135,6 +135,7 @@ public static class Program
                     "start" => Write(Sforge.Core.Release.ReleaseService.Start(cwd, parsed.Option("version"), DateTimeOffset.Now), parsed, stdout, stderr),
                     "tag" when parsed.Positional.Count >= 3 => Write(Sforge.Core.Release.ReleaseService.Tag(cwd, parsed.Positional[2], DateOnly.FromDateTime(DateTime.Today)), parsed, stdout, stderr),
                     "finish" => Write(Sforge.Core.Release.ReleaseService.Finish(cwd, parsed.Flag("yes")), parsed, stdout, stderr),
+                    "package" => Write(Sforge.Core.Release.ReleaseService.Package(cwd, parsed.Option("version")), parsed, stdout, stderr),
                     _ => UsageError(stderr, "Usage: sforge release plan [--pre alpha|beta|rc] | start --version X.Y.Z | tag alpha|beta|rc | finish [--yes]"),
                 };
             case "guard":

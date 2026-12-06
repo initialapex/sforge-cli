@@ -12,11 +12,18 @@ namespace Sforge.Core.Versioning;
 /// <param name="Path">The tracked copy, relative to the repository root; null when missing.</param>
 public sealed record ScriptState(string Name, string State, string? CopyVersion, string? BundledVersion, string? Path);
 
+/// <summary>The copied release package script compared with the bundled one, and whether to propose it.</summary>
+/// <param name="State">none (no tracked copy), current, older, newer, modified, or unchecked (no bundled script).</param>
+/// <param name="Path">The tracked copy, relative to the repository root; null when none.</param>
+/// <param name="Propose">release-package for an msbuild or esp-idf repository without a package; otherwise null.</param>
+public sealed record PackageState(string State, string? CopyVersion, string? BundledVersion, string? Path, string? Propose);
+
 /// <summary>Where a repository's version comes from and what builds it.</summary>
 /// <param name="Toolchains">msbuild, esp-idf, firmware: the toolchains whose files are tracked.</param>
 /// <param name="Source">files (versionFiles are listed), git-version (the generator scripts are tracked), or none.</param>
 /// <param name="Propose">git-version when a toolchain is found and the version has no source; otherwise null.</param>
-public sealed record VersionReport(IReadOnlyList<string> Toolchains, string Source, IReadOnlyList<ScriptState> Scripts, string? Propose);
+/// <param name="Package">The release package script (release-package decisions, 2026-12-07).</param>
+public sealed record VersionReport(IReadOnlyList<string> Toolchains, string Source, IReadOnlyList<ScriptState> Scripts, string? Propose, PackageState Package);
 
 /// <summary>
 /// Inspects how a repository is versioned (git-version decisions, 2026-12-06): the toolchains it builds with, the
@@ -38,7 +45,7 @@ public static partial class VersionCheck
     private static partial Regex EspIdfInclude();
 
     /// <summary>Inspects the files tracked in the worktree at <paramref name="worktree"/>.</summary>
-    public static VersionReport Inspect(string worktree, SforgeConfig config, string? bundledScripts)
+    public static VersionReport Inspect(string worktree, SforgeConfig config, string? bundledScripts, string? packageScripts = null)
     {
         var git = new GitRunner(worktree);
         var listed = git.TryRun("ls-files");
@@ -60,11 +67,11 @@ public static partial class VersionCheck
             ? CompareScripts(worktree, copies, bundledScripts, toolchains)
             : [];
         var propose = toolchains.Count > 0 && source == "none" ? "git-version" : null;
-        return new VersionReport(toolchains, source, scripts, propose);
+        return new VersionReport(toolchains, source, scripts, propose, InspectPackage(worktree, files, config, toolchains, packageScripts));
     }
 
     /// <summary><c>sforge version check</c>.</summary>
-    public static Outcome Run(string directory, string? scriptsFolder)
+    public static Outcome Run(string directory, string? scriptsFolder, string? packageScriptsFolder = null)
     {
         var location = RepoLocation.Find(directory);
         if (location is null)
@@ -119,6 +126,12 @@ public static partial class VersionCheck
         var folder = plugin is null ? null : Path.Combine(plugin, "skills", "git-version", "scripts");
         return folder is not null && Directory.Exists(folder) ? folder : null;
     }
+
+    /// <summary>The package script the plugin ships: <c>&lt;plugin&gt;/skills/release-package/scripts</c>.</summary>
+    public static string? DefaultPackageScriptsFolder() => throw new NotImplementedException();
+
+    private static PackageState InspectPackage(string worktree, List<string> files, SforgeConfig config, IReadOnlyCollection<string> toolchains, string? packageScripts) =>
+        new("none", null, null, null, null);
 
     private static List<string> DetectToolchains(string worktree, List<string> files)
     {

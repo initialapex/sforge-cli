@@ -52,6 +52,13 @@ public sealed class SforgeConfig
     /// </summary>
     public List<string> VersionFiles { get; set; } = [];
 
+    /// <summary>
+    /// Command that writes the release packages and prints each as <c>Package: &lt;path&gt;</c>, run by
+    /// <c>release package</c> through cmd.exe in the worktree root with <c>SFORGE_VERSION</c> set. Empty: the tracked
+    /// <c>New-ReleasePackage.ps1</c>, if any.
+    /// </summary>
+    public string? PackageCommand { get; set; }
+
     /// <summary>The changelog the release flow writes the new section into.</summary>
     public string Changelog { get; set; } = "CHANGELOG.md";
 
