@@ -30,6 +30,16 @@ public sealed class ReleasePlanTests : IDisposable
     private Outcome Plan(string? pre = null) => ReleasePlan.Run(_repo.Root, pre, Today);
 
     [Fact]
+    [Trait("AC", "release.plan-prerelease-format")]
+    public void PreRelease_UsesTheSsBuildForm()
+    {
+        MergeTask("feat/export", "feat(export): CSV export");
+        var outcome = Plan("rc");
+        Assert.Contains("Recommended: v1.3.0-rc1 ", outcome.Message);
+        Assert.Equal("1.3.0-rc1", ((ReleaseRecommendation)outcome.Data!).Recommended);
+    }
+
+    [Fact]
     public void FixesOnly_RecommendAPatch()
     {
         MergeTask("fix/crash", "fix(app): no crash on start");

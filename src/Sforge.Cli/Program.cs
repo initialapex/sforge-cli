@@ -44,6 +44,8 @@ public static class Program
             case null or "help" or "--help" or "-h":
                 stdout.WriteLine(Usage);
                 return command is null ? ExitCodes.Usage : ExitCodes.Ok;
+            case "version" when parsed.Positional.ElementAtOrDefault(1) == "check":
+                return Write(Sforge.Core.Versioning.VersionCheck.Run(cwd, parsed.Option("scripts")), parsed, stdout, stderr);
             case "--version" or "version":
                 stdout.WriteLine(Version);
                 return ExitCodes.Ok;
