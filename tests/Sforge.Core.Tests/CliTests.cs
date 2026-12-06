@@ -19,7 +19,8 @@ public class CliTests
     {
         var (code, output, _) = Run(Environment.CurrentDirectory, string.Empty, "--version");
         Assert.Equal(0, code);
-        Assert.StartsWith("0.1.0", output.Trim());
+        // The version comes from the git tags, so only its form is fixed.
+        Assert.Matches(@"^\d+\.\d+\.\d+", output.Trim());
     }
 
     [Fact]

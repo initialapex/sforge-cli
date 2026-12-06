@@ -5,7 +5,6 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <Version>0.1.0-dev</Version>
     <Authors>Scott Chang</Authors>
     <Copyright>Copyright (c) 2026 Scott Chang</Copyright>
   </PropertyGroup>
