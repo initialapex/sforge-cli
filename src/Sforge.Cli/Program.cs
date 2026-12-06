@@ -407,6 +407,7 @@ public static class Program
           serial list | expect | log | doctor --port <COMn> ...
                                                            Talk to a device over a serial port (run 'sforge serial' for options)
           release plan [--pre alpha|beta|rc] | start --version X.Y.Z | tag alpha|beta|rc | finish [--yes]
+          version check [--scripts <folder>]               Toolchains, version source, copied generator scripts
                                                            (the release steps themselves come in milestone M6)
           guard --command "<command>" [--cwd <folder>]     Check whether a command needs confirmation
           progress init | show | set <step id> <done|doing|todo|na> [--note "..."]
