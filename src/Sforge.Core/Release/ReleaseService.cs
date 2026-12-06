@@ -24,7 +24,7 @@ public static partial class ReleaseService
     [GeneratedRegex("\"version\"\\s*:\\s*\"[^\"]*\"")]
     private static partial Regex JsonVersion();
 
-    public static Outcome Start(string directory, string? version, DateTimeOffset now, string? scriptsFolder = null)
+    public static Outcome Start(string directory, string? version, DateTimeOffset now, string? scriptsFolder = null, string? packageScripts = null)
     {
         var location = RepoLocation.Find(directory);
         if (location is null)
@@ -107,7 +107,8 @@ public static partial class ReleaseService
         StateFile.Write(workshop.StatePath, AgentState.Idle, now);
 
         // Warn, never block: the version source and the copied generator scripts.
-        var versioning = Sforge.Core.Versioning.VersionCheck.Inspect(worktree, config, scriptsFolder ?? Sforge.Core.Versioning.VersionCheck.DefaultScriptsFolder());
+        var versioning = Sforge.Core.Versioning.VersionCheck.Inspect(worktree, config, scriptsFolder ?? Sforge.Core.Versioning.VersionCheck.DefaultScriptsFolder(),
+            packageScripts ?? Sforge.Core.Versioning.VersionCheck.DefaultPackageScriptsFolder());
         var warnings = Sforge.Core.Versioning.VersionCheck.Warnings(versioning).ToList();
         var message = $"Started {branch} in {worktree}: set the version in {string.Join(", ", changed)}. Review the changelog, verify, then run sforge release finish.";
         if (warnings.Count > 0)
@@ -208,6 +209,14 @@ public static partial class ReleaseService
             problems.Add($"{config.Changelog} has no section for {tag}.");
         }
 
+        // The packages shown for confirmation must be those of the commit being released.
+        var head = task.Run("rev-parse", "HEAD").Output.Trim();
+        var packages = LoadPackages(workshop);
+        if (packages is not null && !packages.Commit.Equals(head, StringComparison.OrdinalIgnoreCase))
+        {
+            problems.Add($"The packages were made from another commit ({packages.Commit[..7]}, HEAD is {head[..7]}): run sforge release package again.");
+        }
+
         if (problems.Count > 0)
         {
             return Outcome.Error("The release cannot finish yet:\n- " + string.Join("\n- ", problems));
@@ -228,9 +237,11 @@ public static partial class ReleaseService
         steps.Add($"remove the workshop and the branch {branch}" + (remote ? " (also on the remote)" : string.Empty));
         if (!confirmed)
         {
+            var packageLines = packages?.Packages.Select(p => $"Package: {Path.GetFileName(p.Path)} {p.Sha256}").ToList() ?? [];
+            var packageText = packageLines.Count == 0 ? string.Empty : $"\nPackages of {head[..7]}:\n- " + string.Join("\n- ", packageLines);
             return Outcome.NeedsConfirmation(
-                $"Finishing {tag} does these class A actions:\n- " + string.Join("\n- ", steps) + "\nAsk the developer; run again with --yes.",
-                new { tag, steps });
+                $"Finishing {tag} does these class A actions:\n- " + string.Join("\n- ", steps) + packageText + "\nAsk the developer; run again with --yes.",
+                new { tag, steps, packages = packages?.Packages ?? [] });
         }
 
         var git = new GitRunner(root);
