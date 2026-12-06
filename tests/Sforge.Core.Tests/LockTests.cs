@@ -42,7 +42,7 @@ public sealed class LockTests : IDisposable
 
     public LockTests()
     {
-        SetupService.Run(new SetupOptions(_repo.Root, null, false));
+        _repo.SetUpSforge();
         TaskService.Start(new StartOptions(_repo.Root, "feat", "subtract", null, null, new DateTimeOffset(2026, 12, 6, 0, 0, 0, TimeSpan.Zero)));
         _worktree = Path.Combine(_repo.Root, ".claude", "worktrees", "20261206-subtract");
         _git = new GitRunner(_worktree);

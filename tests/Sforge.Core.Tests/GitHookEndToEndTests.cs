@@ -19,7 +19,7 @@ public class GitHookEndToEndTests
         using var repo = new TempRepo();
 
         // Setup runs on main and its files stay uncommitted: develop has no .githooks folder.
-        SetupService.Run(new SetupOptions(repo.Root, Executable, false));
+        repo.SetUpSforge(Executable);
         TaskService.Start(new StartOptions(repo.Root, "feat", "hook-check", null, null,
             new DateTimeOffset(2026, 12, 6, 0, 0, 0, TimeSpan.Zero)));
         var worktree = new GitRunner(Path.Combine(repo.Root, ".claude", "worktrees", "20261206-hook-check"));

@@ -15,7 +15,7 @@ public sealed class VerifyAndPrTests : IDisposable
 
     public VerifyAndPrTests()
     {
-        SetupService.Run(new SetupOptions(_repo.Root, null, false));
+        _repo.SetUpSforge();
         TaskService.Start(new StartOptions(_repo.Root, "feat", "panel", "Status panel", null, Now));
         _worktree = Path.Combine(_repo.Root, ".claude", "worktrees", "20261206-panel");
         _git = new GitRunner(_worktree);

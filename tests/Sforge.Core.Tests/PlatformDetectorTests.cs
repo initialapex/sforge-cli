@@ -39,7 +39,7 @@ public class PlatformDetectorTests
 
         var outcome = SetupService.Run(new SetupOptions(repo.Root, null, false, () => GlabStatus));
 
-        Assert.Equal("unknown", SforgeConfig.Load(repo.Root).Platform);
+        Assert.Equal("unknown", SforgeConfig.Locate(repo.Root).Platform);
         Assert.Contains("cannot tell whether git.other.example is GitHub or GitLab", outcome.Message);
     }
 
@@ -51,6 +51,6 @@ public class PlatformDetectorTests
 
         SetupService.Run(new SetupOptions(repo.Root, null, false, () => GlabStatus));
 
-        Assert.Equal("gitlab", SforgeConfig.Load(repo.Root).Platform);
+        Assert.Equal("gitlab", SforgeConfig.Locate(repo.Root).Platform);
     }
 }

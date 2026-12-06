@@ -27,6 +27,25 @@ public sealed class TempRepo : IDisposable
         }
     }
 
+    /// <summary>
+    /// Sets up sforge as a finished setup looks: the setup workshop's commit is merged into develop
+    /// and the workshop is closed.
+    /// </summary>
+    public void SetUpSforge(string? executable = null)
+    {
+        Setup.SetupService.Run(new Setup.SetupOptions(Root, executable, false, () => null,
+            new DateTimeOffset(2026, 12, 6, 0, 0, 0, TimeSpan.Zero)));
+        var worktree = Config.SforgeConfig.SetupWorkshop(Root);
+        if (worktree is null)
+        {
+            return;
+        }
+
+        Git.Run("update-ref", "refs/heads/develop", Setup.SetupService.SetupBranch);
+        Git.Run("worktree", "remove", "--force", worktree);
+        Git.Run("branch", "-D", Setup.SetupService.SetupBranch);
+    }
+
     public static void Configure(GitRunner git)
     {
         git.Run("config", "user.name", "Test");

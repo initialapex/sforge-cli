@@ -10,7 +10,7 @@ public sealed class ReleasePlanTests : IDisposable
 
     public ReleasePlanTests()
     {
-        SetupService.Run(new SetupOptions(_repo.Root, null, false));
+        _repo.SetUpSforge();
         _repo.Git.Run("tag", "v1.2.3");
         _repo.Git.Run("checkout", "-q", "develop");
     }
@@ -72,7 +72,7 @@ public sealed class ReleasePlanTests : IDisposable
     public void WithoutAnyRelease_TheFirstVersionIs010()
     {
         using var fresh = new TempRepo();
-        SetupService.Run(new SetupOptions(fresh.Root, null, false));
+        fresh.SetUpSforge();
         Assert.Contains("Recommended: v0.1.0", ReleasePlan.Run(fresh.Root, null, Today).Message);
     }
 }

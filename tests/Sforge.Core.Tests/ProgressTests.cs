@@ -81,7 +81,7 @@ public class ProgressTests
     public void StartWritesProgress_AndSetChangesOneStep()
     {
         using var repo = new TempRepo();
-        SetupService.Run(new SetupOptions(repo.Root, null, false));
+        repo.SetUpSforge();
         var plugin = MakePlugin();
         var started = TaskService.Start(new StartOptions(repo.Root, "feat", "x", null, null, DateTimeOffset.UnixEpoch, plugin));
         var worktree = Path.Combine(repo.Root, ".claude", "worktrees", "19700101-x");

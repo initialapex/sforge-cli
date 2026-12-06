@@ -1,55 +1,115 @@
 using Sforge.Core.Config;
+using Sforge.Core.Git;
 using Sforge.Core.Setup;
+using Sforge.Core.Tasks;
 
 namespace Sforge.Core.Tests;
 
+/// <summary>Setup: machine-local settings at once, shared files through the chore/sforge-setup workshop.</summary>
 public class SetupServiceTests
 {
+    private static readonly DateTimeOffset Now = new(2026, 12, 6, 0, 0, 0, TimeSpan.Zero);
+
+    private static Outcome Setup(TempRepo repo, string? exe = @"C:\tools\sforge.exe", bool replace = false, string? glab = null) =>
+        SetupService.Run(new SetupOptions(repo.Root, exe, replace, () => glab, Now));
+
+    private static string SetupWorktree(TempRepo repo) => Path.Combine(repo.Root, ".claude", "worktrees", "20261206-sforge-setup");
+
     [Fact]
-    public void Setup_CreatesConfigGitignoreAndHooks()
+    public void Setup_InstallsTheLocalSettingsAtOnce()
     {
         using var repo = new TempRepo();
 
-        var outcome = SetupService.Run(new SetupOptions(repo.Root, @"C:\tools\sforge.exe", false));
+        Assert.Equal(ExitCodes.Ok, Setup(repo).ExitCode);
 
-        Assert.Equal(ExitCodes.Ok, outcome.ExitCode);
-        Assert.True(SforgeConfig.Exists(repo.Root));
-        var gitignore = File.ReadAllText(Path.Combine(repo.Root, ".gitignore"));
-        Assert.Contains("/.claude/worktrees/", gitignore);
-        Assert.Contains(".sforge/", gitignore);
-        Assert.Contains(GitHookScripts.Marker, File.ReadAllText(Path.Combine(repo.Root, ".githooks", "commit-msg")));
-        Assert.EndsWith("/.githooks", repo.Git.Run("config", "--local", "core.hooksPath").Output);
+        var hooksPath = repo.Git.Run("config", "--local", "core.hooksPath").Output;
+        Assert.EndsWith("/.git/sforge-hooks", hooksPath);
+        Assert.Contains(GitHookScripts.Marker, File.ReadAllText(Path.Combine(hooksPath, "commit-msg")));
         Assert.Equal("C:/tools/sforge.exe", repo.Git.Run("config", "--local", "sforge.exe").Output);
+        Assert.Contains("/.claude/worktrees/", File.ReadAllText(Path.Combine(repo.Root, ".git", "info", "exclude")));
+    }
+
+    [Fact]
+    public void Setup_CommitsTheSharedFilesInTheSetupWorkshop_NotInTheMainCheckout()
+    {
+        using var repo = new TempRepo();
+
+        var outcome = Setup(repo);
+
+        Assert.Contains("open its merge request", outcome.Message);
+        Assert.False(File.Exists(Path.Combine(repo.Root, SforgeConfig.FileName)));
+        Assert.Equal(string.Empty, repo.Git.Run("status", "--porcelain").Output);
+
+        var worktree = new GitRunner(SetupWorktree(repo));
+        Assert.Equal(SetupService.SetupBranch, worktree.CurrentBranch());
+        var committed = worktree.Run("show", "--name-only", "--format=%s%n%b", "HEAD").Output;
+        Assert.Contains("chore: set up sforge", committed);
+        Assert.Contains("Sforge-Task: 20261206-sforge-setup", committed);
+        Assert.Contains(".sforge.json", committed);
+        Assert.Contains(".gitignore", committed);
+        Assert.Equal(string.Empty, worktree.Run("status", "--porcelain").Output);
+        Assert.True(repo.Git.IsAncestor("develop", SetupService.SetupBranch));
+    }
+
+    [Fact]
+    public void ThePendingSetup_IsAWorkshopAndProvidesTheSettings()
+    {
+        using var repo = new TempRepo();
+        Setup(repo);
+
+        Assert.True(SforgeConfig.IsSetUp(repo.Root));
+        var workshops = TaskService.FindWorkshops(repo.Root);
+        Assert.Equal("20261206-sforge-setup", Assert.Single(workshops).Id);
+        Assert.Equal("pr", workshops[0].Phase);
+
+        // A task can start before the setup is merged.
+        var start = TaskService.Start(new StartOptions(repo.Root, "feat", "early", null, null, Now));
+        Assert.Equal(ExitCodes.Ok, start.ExitCode);
     }
 
     [Fact]
     public void Setup_IsIdempotent()
     {
         using var repo = new TempRepo();
-        SetupService.Run(new SetupOptions(repo.Root, @"C:\tools\sforge.exe", false));
-        var gitignore = File.ReadAllText(Path.Combine(repo.Root, ".gitignore"));
-        var config = File.ReadAllText(SforgeConfig.PathFor(repo.Root));
+        Setup(repo);
 
-        var second = SetupService.Run(new SetupOptions(repo.Root, @"C:\tools\sforge.exe", false));
+        var second = Setup(repo);
 
         Assert.Equal(ExitCodes.Ok, second.ExitCode);
-        Assert.Contains("already set up", second.Message);
-        Assert.Equal(gitignore, File.ReadAllText(Path.Combine(repo.Root, ".gitignore")));
-        Assert.Equal(config, File.ReadAllText(SforgeConfig.PathFor(repo.Root)));
+        Assert.Contains("waiting for its merge request", second.Message);
+        Assert.Single(TaskService.FindWorkshops(repo.Root));
+    }
+
+    [Fact]
+    public void AfterTheMerge_SetupOnlyUpdatesThisMachine()
+    {
+        using var repo = new TempRepo();
+        repo.SetUpSforge();
+
+        // The main checkout stays on main; the settings are read from develop in git.
+        Assert.False(File.Exists(Path.Combine(repo.Root, SforgeConfig.FileName)));
+        Assert.True(SforgeConfig.InRepository(repo.Root));
+
+        var again = Setup(repo, exe: @"C:\new\sforge.exe");
+        Assert.Contains("already in the repository", again.Message);
+        Assert.Empty(TaskService.FindWorkshops(repo.Root));
+        Assert.Equal("C:/new/sforge.exe", repo.Git.Run("config", "--local", "sforge.exe").Output);
     }
 
     [Fact]
     public void Setup_KeepsExistingGitignoreLines()
     {
         using var repo = new TempRepo();
-        File.WriteAllText(Path.Combine(repo.Root, ".gitignore"), "bin/\nobj/");
+        repo.Commit(repo.Git, ".gitignore", "bin/\nobj/", "ignore build output");
+        repo.Git.Run("branch", "-f", "develop", "main");
 
-        SetupService.Run(new SetupOptions(repo.Root, null, false));
+        Setup(repo);
 
-        var lines = File.ReadAllLines(Path.Combine(repo.Root, ".gitignore"));
+        var lines = File.ReadAllLines(Path.Combine(SetupWorktree(repo), ".gitignore"));
         Assert.Equal("bin/", lines[0]);
         Assert.Equal("obj/", lines[1]);
         Assert.Contains("/.claude/worktrees/", lines);
+        Assert.Contains(".sforge/", lines);
     }
 
     [Fact]
@@ -58,15 +118,24 @@ public class SetupServiceTests
         using var repo = new TempRepo();
         repo.Git.Run("config", "core.hooksPath", ".husky");
 
-        var outcome = SetupService.Run(new SetupOptions(repo.Root, null, false));
+        var outcome = Setup(repo);
 
         Assert.Equal(ExitCodes.NeedsConfirmation, outcome.ExitCode);
-        Assert.False(SforgeConfig.Exists(repo.Root));
         Assert.Equal(".husky", repo.Git.Run("config", "core.hooksPath").Output);
+        Assert.Null(SforgeConfig.SetupWorkshop(repo.Root));
 
-        var replaced = SetupService.Run(new SetupOptions(repo.Root, null, true));
-        Assert.Equal(ExitCodes.Ok, replaced.ExitCode);
-        Assert.EndsWith("/.githooks", repo.Git.Run("config", "core.hooksPath").Output);
+        Assert.Equal(ExitCodes.Ok, Setup(repo, replace: true).ExitCode);
+        Assert.EndsWith("/sforge-hooks", repo.Git.Run("config", "core.hooksPath").Output);
+    }
+
+    [Fact]
+    public void AnOldGithooksPath_IsReplacedWithoutAsking()
+    {
+        using var repo = new TempRepo();
+        repo.Git.Run("config", "core.hooksPath", ".githooks");
+
+        Assert.Equal(ExitCodes.Ok, Setup(repo).ExitCode);
+        Assert.EndsWith("/sforge-hooks", repo.Git.Run("config", "core.hooksPath").Output);
     }
 
     [Fact]
@@ -75,23 +144,25 @@ public class SetupServiceTests
         using var repo = new TempRepo();
         repo.Commit(repo.Git, "App.csproj", "<Project />", "add project");
         repo.Commit(repo.Git, "main.c", "int main(void){return 0;}", "add firmware");
+        repo.Git.Run("branch", "-f", "develop", "main");
         repo.Git.Run("remote", "add", "origin", "https://github.com/example/app.git");
 
-        SetupService.Run(new SetupOptions(repo.Root, null, false));
+        Setup(repo);
 
-        var config = SforgeConfig.Load(repo.Root);
+        var config = SforgeConfig.Load(SetupWorktree(repo));
         Assert.Equal("github", config.Platform);
         Assert.Equal(["c", "csharp"], config.Languages);
     }
 
     [Fact]
-    public void Setup_WarnsWhenTheBaseBranchIsMissing()
+    public void WithoutABaseBranch_NoWorkshopIsCreated()
     {
         using var repo = new TempRepo(withDevelop: false);
 
-        var outcome = SetupService.Run(new SetupOptions(repo.Root, null, false));
+        var outcome = Setup(repo);
 
         Assert.Equal(ExitCodes.Ok, outcome.ExitCode);
-        Assert.Contains("'develop' does not exist", outcome.Message);
+        Assert.Contains("'develop' exists neither locally nor on 'origin'", outcome.Message);
+        Assert.Null(SforgeConfig.SetupWorkshop(repo.Root));
     }
 }

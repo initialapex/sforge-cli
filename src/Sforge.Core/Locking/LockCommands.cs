@@ -37,7 +37,7 @@ public static class LockCommands
             return reqBase;
         }
 
-        var config = SforgeConfig.Load(location.MainRoot);
+        var config = SforgeConfig.Locate(location.MainRoot);
         var git = new GitRunner(location.WorktreeTop);
         return git.RemoteBranchExists(config.Remote, config.BaseBranch) ? $"{config.Remote}/{config.BaseBranch}" : config.BaseBranch;
     }

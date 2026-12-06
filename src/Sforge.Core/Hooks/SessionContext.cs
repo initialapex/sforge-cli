@@ -24,7 +24,7 @@ public static class SessionContext
             }
 
             var location = RepoLocation.Find(cwd);
-            if (location is null || !SforgeConfig.Exists(location.MainRoot))
+            if (location is null || !SforgeConfig.IsSetUp(location.MainRoot))
             {
                 return null;
             }

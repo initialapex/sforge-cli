@@ -31,16 +31,19 @@ public class CliTests
     {
         using var repo = new TempRepo();
 
-        Assert.Equal(0, Run(repo.Root, string.Empty, "setup", "--json").Code);
+        var setup = JsonNode.Parse(Run(repo.Root, string.Empty, "setup", "--json").Out)!;
+        Assert.Equal(0, setup["exitCode"]!.GetValue<int>());
+        Assert.Equal("chore/sforge-setup", setup["data"]!["setupWorkshop"]!["branch"]!.GetValue<string>());
+
         var start = Run(repo.Root, string.Empty, "start", "--type", "fix", "--name", "crash", "--title", "Crash on start", "--json");
         Assert.Equal(0, start.Code);
         var started = JsonNode.Parse(start.Out)!;
         Assert.Equal("fix/crash", started["data"]!["branch"]!.GetValue<string>());
 
+        // The pending setup workshop is listed next to the new task.
         var list = JsonNode.Parse(Run(repo.Root, string.Empty, "list", "--json").Out)!;
-        var workshops = list["data"]!["workshops"]!.AsArray();
-        Assert.Single(workshops);
-        Assert.Equal("Crash on start", workshops[0]!["title"]!.GetValue<string>());
+        var titles = list["data"]!["workshops"]!.AsArray().Select(w => w!["title"]!.GetValue<string>()).ToList();
+        Assert.Equal(["Crash on start", "Set up sforge"], titles.Order());
     }
 
     [Fact]

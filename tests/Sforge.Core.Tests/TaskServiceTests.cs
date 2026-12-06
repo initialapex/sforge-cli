@@ -17,7 +17,7 @@ public class TaskServiceTests
             repo.AddOrigin();
         }
 
-        SetupService.Run(new SetupOptions(repo.Root, null, false));
+        repo.SetUpSforge();
         return repo;
     }
 

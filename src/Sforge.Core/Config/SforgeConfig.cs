@@ -60,12 +60,62 @@ public sealed class SforgeConfig
     public static SforgeConfig Load(string repoRoot)
     {
         var path = PathFor(repoRoot);
-        if (!File.Exists(path))
+        return File.Exists(path) ? Parse(File.ReadAllText(path)) : new SforgeConfig();
+    }
+
+    /// <summary>
+    /// The worktree of the setup workshop (<c>chore/sforge-setup</c>) that holds a <c>.sforge.json</c> waiting
+    /// for its merge request, or null.
+    /// </summary>
+    public static string? SetupWorkshop(string mainRoot)
+    {
+        var folder = Path.Combine(mainRoot, new SforgeConfig().WorktreeRoot.Replace('/', Path.DirectorySeparatorChar));
+        return Directory.Exists(folder)
+            ? Directory.EnumerateDirectories(folder, "*-sforge-setup").FirstOrDefault(Exists)
+            : null;
+    }
+
+    /// <summary>True when the repository is set up, or its setup is waiting in the setup workshop.</summary>
+    public static bool IsSetUp(string mainRoot) => FindText(mainRoot) is not null;
+
+    /// <summary>
+    /// The settings of the repository. The main checkout may sit on main, which gets the file only with a
+    /// release, so the file is looked up in this order: the main checkout, the base branch in git (local,
+    /// then remote), the pending setup workshop. Without any, the defaults.
+    /// </summary>
+    public static SforgeConfig Locate(string mainRoot) =>
+        FindText(mainRoot) is { } text ? Parse(text) : new SforgeConfig();
+
+    /// <summary>True when the file is in the main checkout or on the base branch (the setup is merged).</summary>
+    public static bool InRepository(string mainRoot) => RepositoryText(mainRoot) is not null;
+
+    private static string? RepositoryText(string mainRoot)
+    {
+        if (Exists(mainRoot))
         {
-            return new SforgeConfig();
+            return File.ReadAllText(PathFor(mainRoot));
         }
 
-        var config = JsonSerializer.Deserialize<SforgeConfig>(File.ReadAllText(path), JsonOptions)
+        var defaults = new SforgeConfig();
+        var git = new Git.GitRunner(mainRoot);
+        foreach (var reference in new[] { defaults.BaseBranch, $"{defaults.Remote}/{defaults.BaseBranch}" })
+        {
+            var shown = git.TryRun("show", $"{reference}:{FileName}");
+            if (shown.Success)
+            {
+                return shown.StdOut;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? FindText(string mainRoot) =>
+        RepositoryText(mainRoot) ?? (SetupWorkshop(mainRoot) is { } pending ? File.ReadAllText(PathFor(pending)) : null);
+
+    private static SforgeConfig Parse(string text)
+    {
+        var config = JsonSerializer.Deserialize<SforgeConfig>(text, JsonOptions)
             ?? throw new InvalidDataException($"{FileName} is empty.");
         if (config.Version > CurrentVersion)
         {

@@ -22,7 +22,7 @@ public class SessionContextTests
     public void CoreRulesAndUnfinishedWorkshops_AreAddedInTheMainCheckout()
     {
         using var repo = new TempRepo();
-        SetupService.Run(new SetupOptions(repo.Root, null, false));
+        repo.SetUpSforge();
         TaskService.Start(new StartOptions(repo.Root, "feat", "device-refresh", null, null,
             new DateTimeOffset(2026, 12, 6, 0, 0, 0, TimeSpan.Zero)));
 
@@ -37,7 +37,7 @@ public class SessionContextTests
     public void TheTaskIsNamed_InsideAWorkshop()
     {
         using var repo = new TempRepo();
-        SetupService.Run(new SetupOptions(repo.Root, null, false));
+        repo.SetUpSforge();
         TaskService.Start(new StartOptions(repo.Root, "fix", "crash", "Crash on start", null,
             new DateTimeOffset(2026, 12, 6, 0, 0, 0, TimeSpan.Zero)));
         var worktree = Path.Combine(repo.Root, ".claude", "worktrees", "20261206-crash");
