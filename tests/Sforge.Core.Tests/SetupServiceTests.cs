@@ -16,6 +16,26 @@ public class SetupServiceTests
     private static string SetupWorktree(TempRepo repo) => Path.Combine(repo.Root, ".claude", "worktrees", "20261206-sforge-setup");
 
     [Fact]
+    [Trait("AC", "setup.proposes-git-version")]
+    public void Setup_ProposesGitVersionForAToolchainWithoutAVersionSource()
+    {
+        using var repo = new TempRepo();
+        Directory.CreateDirectory(Path.Combine(repo.Root, "App"));
+        repo.Commit(repo.Git, "App/App.csproj", "<Project />", "app");
+
+        var outcome = Setup(repo);
+
+        var versioning = System.Text.Json.Nodes.JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(outcome.Data))!["versioning"]!;
+        Assert.Equal("git-version", versioning["Propose"]!.GetValue<string>());
+        Assert.Contains("msbuild", versioning["Toolchains"]!.AsArray().Select(n => n!.GetValue<string>()));
+        Assert.Contains("msbuild", outcome.Message);
+
+        using var plain = new TempRepo();
+        var plainData = System.Text.Json.Nodes.JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(Setup(plain).Data))!;
+        Assert.Null(plainData["versioning"]!["Propose"]);
+    }
+
+    [Fact]
     public void Setup_InstallsTheLocalSettingsAtOnce()
     {
         using var repo = new TempRepo();

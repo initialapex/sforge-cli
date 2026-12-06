@@ -66,15 +66,56 @@ public sealed class ReleaseServiceTests : IDisposable
     }
 
     [Fact]
+    [Trait("AC", "release.prerelease-tag-format")]
     public void PreReleaseTags_CountUpOnTheRightBranch()
     {
-        var alpha = ReleaseService.Tag(_repo.Root, "alpha", DateOnly.FromDateTime(Now.Date));
-        Assert.Contains("v1.1.0-alpha.1 on develop", alpha.Message);
-        Assert.Contains("v1.1.0-alpha.2", ReleaseService.Tag(_repo.Root, "alpha", DateOnly.FromDateTime(Now.Date)).Message);
+        var today = DateOnly.FromDateTime(Now.Date);
+        _repo.Git.Run("tag", "v1.1.0-alpha.2", "develop");
 
-        Assert.Contains("open release branch", ReleaseService.Tag(_repo.Root, "rc", DateOnly.FromDateTime(Now.Date)).Message);
+        Assert.Contains("v1.1.0-alpha3 on develop", ReleaseService.Tag(_repo.Root, "alpha", today).Message);
+        Assert.Contains("v1.1.0-beta1 on develop", ReleaseService.Tag(_repo.Root, "beta", today).Message);
+        Assert.Contains("v1.1.0-beta2 on develop", ReleaseService.Tag(_repo.Root, "beta", today).Message);
+        Assert.True(_repo.Git.TryRun("rev-parse", "--verify", "--quiet", "refs/tags/v1.1.0-beta2").Success);
+
+        Assert.Contains("open release branch", ReleaseService.Tag(_repo.Root, "rc", today).Message);
         ReleaseService.Start(_repo.Root, "1.1.0", Now);
-        Assert.Contains("v1.1.0-rc.1 on release/v1.1.0", ReleaseService.Tag(_repo.Root, "rc", DateOnly.FromDateTime(Now.Date)).Message);
+        Assert.Contains("v1.1.0-rc1 on release/v1.1.0", ReleaseService.Tag(_repo.Root, "rc", today).Message);
+    }
+
+    [Fact]
+    [Trait("AC", "release.start-warns-version-source")]
+    public void Start_WarnsWhenTheVersionHasNoSource()
+    {
+        // A C# project whose version is neither generated nor listed in versionFiles.
+        _repo.Git.Run("checkout", "-q", "develop");
+        _repo.Commit(_repo.Git, ".sforge.json", File.ReadAllText(Path.Combine(_repo.Root, ".sforge.json"))
+            .Replace("\"versionFiles\": [\"plugin.json\"]", "\"versionFiles\": []"), "chore: no version files");
+        Directory.CreateDirectory(Path.Combine(_repo.Root, "App"));
+        _repo.Commit(_repo.Git, "App/App.csproj", "<Project />", "feat: app");
+        _repo.Git.Run("checkout", "-q", "main");
+
+        var outcome = ReleaseService.Start(_repo.Root, "1.1.0", Now);
+
+        Assert.Equal(ExitCodes.Ok, outcome.ExitCode);
+        Assert.Contains("has no source", outcome.Message);
+    }
+
+    [Fact]
+    [Trait("AC", "release.start-warns-version-source")]
+    public void Start_WarnsAboutOlderGeneratorScripts()
+    {
+        var bundled = Path.Combine(Path.GetDirectoryName(_repo.Root)!, "bundled");
+        Directory.CreateDirectory(bundled);
+        File.WriteAllText(Path.Combine(bundled, "Update-GitVersion.ps1"), VersionCheckTests.Script("sforge-script: Update-GitVersion 1.2.0", "body"));
+        _repo.Git.Run("checkout", "-q", "develop");
+        Directory.CreateDirectory(Path.Combine(_repo.Root, "tools"));
+        _repo.Commit(_repo.Git, "tools/Update-GitVersion.ps1", VersionCheckTests.Script("ss-build-script: Update-GitVersion 1.1.0", "old"), "chore: generator");
+        _repo.Git.Run("checkout", "-q", "main");
+
+        var outcome = ReleaseService.Start(_repo.Root, "1.1.0", Now, bundled);
+
+        Assert.Equal(ExitCodes.Ok, outcome.ExitCode);
+        Assert.Contains("Update-GitVersion.ps1 is older than the bundled one", outcome.Message);
     }
 
     [Fact]

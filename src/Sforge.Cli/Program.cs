@@ -44,6 +44,8 @@ public static class Program
             case null or "help" or "--help" or "-h":
                 stdout.WriteLine(Usage);
                 return command is null ? ExitCodes.Usage : ExitCodes.Ok;
+            case "version" when parsed.Positional.ElementAtOrDefault(1) == "check":
+                return Write(Sforge.Core.Versioning.VersionCheck.Run(cwd, parsed.Option("scripts")), parsed, stdout, stderr);
             case "--version" or "version":
                 stdout.WriteLine(Version);
                 return ExitCodes.Ok;
@@ -405,6 +407,7 @@ public static class Program
           serial list | expect | log | doctor --port <COMn> ...
                                                            Talk to a device over a serial port (run 'sforge serial' for options)
           release plan [--pre alpha|beta|rc] | start --version X.Y.Z | tag alpha|beta|rc | finish [--yes]
+          version check [--scripts <folder>]               Toolchains, version source, copied generator scripts
                                                            (the release steps themselves come in milestone M6)
           guard --command "<command>" [--cwd <folder>]     Check whether a command needs confirmation
           progress init | show | set <step id> <done|doing|todo|na> [--note "..."]
