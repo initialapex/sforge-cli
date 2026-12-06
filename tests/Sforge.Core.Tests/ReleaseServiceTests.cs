@@ -1,0 +1,155 @@
+using Sforge.Core.Git;
+using Sforge.Core.Guard;
+using Sforge.Core.Release;
+using Sforge.Core.Tasks;
+
+namespace Sforge.Core.Tests;
+
+/// <summary>The release flow: start, pre-release tags, and the class A finish (W-12).</summary>
+public sealed class ReleaseServiceTests : IDisposable
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 6, 0, 0, 0, TimeSpan.Zero);
+    private readonly TempRepo _repo = new();
+    private readonly GitRunner _origin;
+
+    public ReleaseServiceTests()
+    {
+        _repo.SetUpSforge();
+        _repo.Git.Run("tag", "v1.0.0", "main");
+
+        // develop gets a plugin manifest and one merged feature after v1.0.0.
+        _repo.Git.Run("checkout", "-q", "develop");
+        _repo.Commit(_repo.Git, "plugin.json", "{\n  \"name\": \"demo\",\n  \"version\": \"1.0.0\"\n}\n", "chore: add manifest");
+
+        // The repository settings on develop list the manifest as a version file.
+        var settings = File.ReadAllText(Path.Combine(_repo.Root, ".sforge.json"))
+            .Replace("\"versionFiles\": []", "\"versionFiles\": [\"plugin.json\"]");
+        _repo.Commit(_repo.Git, ".sforge.json", settings, "chore: list the version files");
+        _repo.Git.Run("checkout", "-q", "-b", "feat/export");
+        _repo.Commit(_repo.Git, "export.txt", "x", "feat: export");
+        _repo.Git.Run("checkout", "-q", "develop");
+        _repo.Git.Run("merge", "-q", "--no-ff", "-m", "Merge branch 'feat/export' into develop\n\nfeat(export): CSV export", "feat/export");
+        _repo.Git.Run("checkout", "-q", "main");
+
+        _origin = new GitRunner(_repo.AddOrigin());
+    }
+
+    public void Dispose() => _repo.Dispose();
+
+    private string Worktree => Path.Combine(_repo.Root, ".claude", "worktrees", "20261206-release-v1-1-0");
+
+    [Fact]
+    public void Start_NeedsAVersionAndRecommendsOne()
+    {
+        var outcome = ReleaseService.Start(_repo.Root, null, Now);
+        Assert.Equal(ExitCodes.Error, outcome.ExitCode);
+        Assert.Contains("Recommended: v1.1.0", outcome.Message);
+    }
+
+    [Fact]
+    public void Start_OpensTheReleaseWithVersionAndChangelog()
+    {
+        var outcome = ReleaseService.Start(_repo.Root, "1.1.0", Now);
+
+        Assert.Equal(ExitCodes.Ok, outcome.ExitCode);
+        Assert.Contains("\"version\": \"1.1.0\"", File.ReadAllText(Path.Combine(Worktree, "plugin.json")));
+        var changelog = File.ReadAllText(Path.Combine(Worktree, "CHANGELOG.md"));
+        Assert.StartsWith("# Changelog\n\n## v1.1.0 (2026-12-06)", changelog);
+        Assert.Contains("### Features\n\n- CSV export", changelog);
+        var release = new GitRunner(Worktree);
+        Assert.Equal("release/v1.1.0", release.CurrentBranch());
+        Assert.Equal("chore(release): v1.1.0", release.Run("log", "-1", "--format=%s").Output);
+        Assert.Equal(string.Empty, release.Run("status", "--porcelain").Output);
+        Assert.Contains(TaskService.FindWorkshops(_repo.Root), w => w.Branch == "release/v1.1.0" && w.Type == "release");
+
+        Assert.Contains("still open", ReleaseService.Start(_repo.Root, "1.2.0", Now).Message);
+    }
+
+    [Fact]
+    public void PreReleaseTags_CountUpOnTheRightBranch()
+    {
+        var alpha = ReleaseService.Tag(_repo.Root, "alpha", DateOnly.FromDateTime(Now.Date));
+        Assert.Contains("v1.1.0-alpha.1 on develop", alpha.Message);
+        Assert.Contains("v1.1.0-alpha.2", ReleaseService.Tag(_repo.Root, "alpha", DateOnly.FromDateTime(Now.Date)).Message);
+
+        Assert.Contains("open release branch", ReleaseService.Tag(_repo.Root, "rc", DateOnly.FromDateTime(Now.Date)).Message);
+        ReleaseService.Start(_repo.Root, "1.1.0", Now);
+        Assert.Contains("v1.1.0-rc.1 on release/v1.1.0", ReleaseService.Tag(_repo.Root, "rc", DateOnly.FromDateTime(Now.Date)).Message);
+    }
+
+    [Fact]
+    public void Finish_ListsTheClassAActionsFirst()
+    {
+        ReleaseService.Start(_repo.Root, "1.1.0", Now);
+
+        var plan = ReleaseService.Finish(Worktree, confirmed: false);
+
+        Assert.Equal(ExitCodes.NeedsConfirmation, plan.ExitCode);
+        Assert.Contains("merge release/v1.1.0 into main", plan.Message);
+        Assert.Contains("tag v1.1.0 on main", plan.Message);
+        Assert.Contains("push main, develop, and v1.1.0 to origin", plan.Message);
+        Assert.False(_repo.Git.TryRun("rev-parse", "--verify", "--quiet", "refs/tags/v1.1.0").Success);
+
+        // From the main checkout, the only open release is found.
+        Assert.Equal(plan.Message, ReleaseService.Finish(_repo.Root, confirmed: false).Message);
+
+        var guard = GuardRules.Classify("sforge release finish --yes", new GuardContext(["develop", "main"], null));
+        Assert.Contains(guard, f => f.Rule == "sforge-release-finish");
+    }
+
+    [Fact]
+    public void Finish_MergesTagsPushesAndCleansUp()
+    {
+        ReleaseService.Start(_repo.Root, "1.1.0", Now);
+
+        var outcome = ReleaseService.Finish(_repo.Root, confirmed: true);
+
+        Assert.True(outcome.ExitCode == ExitCodes.Ok, outcome.Message);
+        // Git Flow: the tag is on main's merge commit; develop gets the release branch, not main.
+        Assert.True(_repo.Git.IsAncestor("v1.1.0", "main"));
+        Assert.True(_repo.Git.IsAncestor("v1.1.0^2", "develop"));
+        Assert.Contains("\"version\": \"1.1.0\"", _repo.Git.Run("show", "main:plugin.json").Output);
+        Assert.Contains("\"version\": \"1.1.0\"", _repo.Git.Run("show", "develop:plugin.json").Output);
+        Assert.Equal(_repo.Git.Run("rev-parse", "main").Output, _origin.Run("rev-parse", "main").Output);
+        Assert.Equal(_repo.Git.Run("rev-parse", "develop").Output, _origin.Run("rev-parse", "develop").Output);
+        Assert.True(_origin.TryRun("rev-parse", "--verify", "--quiet", "refs/tags/v1.1.0").Success);
+        Assert.False(Directory.Exists(Worktree));
+        Assert.False(_repo.Git.BranchExists("release/v1.1.0"));
+        Assert.Equal("main", _repo.Git.CurrentBranch());
+    }
+
+    [Fact]
+    public void AHotfix_FinishesTheSameWay()
+    {
+        ReleaseService.Start(_repo.Root, "1.1.0", Now);
+        ReleaseService.Finish(_repo.Root, confirmed: true);
+        TaskService.Start(new StartOptions(_repo.Root, "hotfix", "crash", null, "1.1.1", Now));
+        var hotfix = Path.Combine(_repo.Root, ".claude", "worktrees", "20261206-crash");
+        var git = new GitRunner(hotfix);
+        _repo.Commit(git, "fix.txt", "fixed", "fix: crash on start");
+
+        Assert.Contains("no section for v1.1.1", ReleaseService.Finish(hotfix, confirmed: true).Message);
+
+        _repo.Commit(git, "CHANGELOG.md", File.ReadAllText(Path.Combine(hotfix, "CHANGELOG.md"))
+            .Replace("# Changelog\n", "# Changelog\n\n## v1.1.1 (2026-12-07)\n\n### Fixes\n\n- No crash on start\n"), "docs: changelog for v1.1.1");
+        var outcome = ReleaseService.Finish(hotfix, confirmed: true);
+
+        Assert.True(outcome.ExitCode == ExitCodes.Ok, outcome.Message);
+        Assert.True(_repo.Git.IsAncestor("v1.1.1", "main"));
+        Assert.True(_repo.Git.IsAncestor("v1.1.1^2", "develop"));
+        Assert.Equal("fixed", _repo.Git.Run("show", "develop:fix.txt").Output);
+
+        // Run inside the workshop, finish keeps it whole (Windows cannot delete the current directory); close removes it.
+        Assert.Contains("sforge close 20261206-crash", outcome.Message);
+        Assert.True(File.Exists(Path.Combine(hotfix, ".sforge", "req.md")));
+        Assert.Equal(ExitCodes.Ok, TaskService.Close(_repo.Root, "20261206-crash").ExitCode);
+        Assert.False(_repo.Git.BranchExists("hotfix/v1.1.1"));
+    }
+
+    [Fact]
+    public void InsertSection_PutsTheNewReleaseOnTop()
+    {
+        var result = ReleaseService.InsertSection("# Changelog\n\n## v1.0.0 (2026-01-01)\n\n- first\n", "## v1.1.0 (2026-12-06)\n\n- second\n");
+        Assert.Equal("# Changelog\n\n## v1.1.0 (2026-12-06)\n\n- second\n\n## v1.0.0 (2026-01-01)\n\n- first\n", result);
+    }
+}
