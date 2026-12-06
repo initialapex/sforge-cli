@@ -119,6 +119,8 @@ public static class Program
                 return parsed.Positional.ElementAtOrDefault(1) == "body"
                     ? Write(PrCommands.Body(cwd), parsed, stdout, stderr)
                     : UsageError(stderr, "Usage: sforge pr body");
+            case "serial":
+                return RunSerial(parsed, stdout, stderr);
             case "release":
                 return parsed.Positional.ElementAtOrDefault(1) == "plan"
                     ? Write(Sforge.Core.Release.ReleasePlan.Run(cwd, parsed.Option("pre"), DateOnly.FromDateTime(DateTime.Today)), parsed, stdout, stderr)
@@ -142,6 +144,46 @@ public static class Program
 
         ClaudeHooks.SetState(cwd, state, DateTimeOffset.Now);
         return Write(Outcome.Ok($"State: {StateFile.ToKey(state)}."), parsed, stdout, stderr);
+    }
+
+    /// <summary><c>sforge serial list | expect | log | doctor</c> (T4-5).</summary>
+    private static int RunSerial(Arguments parsed, TextWriter stdout, TextWriter stderr)
+    {
+        var action = parsed.Positional.ElementAtOrDefault(1);
+        if (action == "list")
+        {
+            return Write(Sforge.Core.Serial.SerialTool.List(), parsed, stdout, stderr);
+        }
+
+        var port = parsed.Option("port");
+        if (port is null || action is not ("expect" or "log" or "doctor"))
+        {
+            return UsageError(stderr,
+                "Usage: sforge serial list\n" +
+                "       sforge serial expect --port COM3 [--send \"<command>\"] --expect \"<regex>\" [--timeout 5] [--log <file>]\n" +
+                "       sforge serial log --port COM3 --duration 30 [--log <file>]\n" +
+                "       sforge serial doctor --port COM3 [--version X.Y.Z] [--command version]\n" +
+                "       Common: [--baud 115200] [--newline crlf|lf|cr]");
+        }
+
+        var newline = parsed.Option("newline") switch { "lf" => "\n", "cr" => "\r", _ => "\r\n" };
+        var options = new Sforge.Core.Serial.SerialOptions(
+            port,
+            int.Parse(parsed.Option("baud") ?? "115200", System.Globalization.CultureInfo.InvariantCulture),
+            newline,
+            TimeSpan.FromSeconds(double.Parse(parsed.Option("timeout") ?? "5", System.Globalization.CultureInfo.InvariantCulture)),
+            parsed.Option("log"));
+        using var link = Sforge.Core.Serial.SerialTool.Open(options);
+        var outcome = action switch
+        {
+            "expect" when parsed.Option("expect") is { } pattern =>
+                Sforge.Core.Serial.SerialTool.Expect(link, options, parsed.Option("send"), pattern),
+            "expect" => Outcome.Error("expect needs --expect \"<regex>\"."),
+            "log" => Sforge.Core.Serial.SerialTool.Record(link, options,
+                TimeSpan.FromSeconds(double.Parse(parsed.Option("duration") ?? "10", System.Globalization.CultureInfo.InvariantCulture))),
+            _ => Sforge.Core.Serial.SerialTool.Doctor(link, options, parsed.Option("command") ?? "version", parsed.Option("version")),
+        };
+        return Write(outcome, parsed, stdout, stderr);
     }
 
     /// <summary><c>sforge guard --command "..."</c>: classifies a command, for skills and tests.</summary>
@@ -317,6 +359,8 @@ public static class Program
                                                            Record a verification result for HEAD
           check pr                                         Check that the PR may open
           pr body                                          Draft the PR description into .sforge/pr-body.md
+          serial list | expect | log | doctor --port <COMn> ...
+                                                           Talk to a device over a serial port (run 'sforge serial' for options)
           release plan [--pre alpha|beta|rc]               Recommend the next version and draft the CHANGELOG
                                                            (the release steps themselves come in milestone M6)
           guard --command "<command>" [--cwd <folder>]     Check whether a command needs confirmation
