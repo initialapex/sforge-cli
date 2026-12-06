@@ -121,6 +121,8 @@ public static class Program
                     : UsageError(stderr, "Usage: sforge pr body");
             case "serial":
                 return RunSerial(parsed, stdout, stderr);
+            case "ui":
+                return RunUi(parsed, cwd, stdout, stderr);
             case "release":
                 return parsed.Positional.ElementAtOrDefault(1) == "plan"
                     ? Write(Sforge.Core.Release.ReleasePlan.Run(cwd, parsed.Option("pre"), DateOnly.FromDateTime(DateTime.Today)), parsed, stdout, stderr)
@@ -144,6 +146,40 @@ public static class Program
 
         ClaudeHooks.SetState(cwd, state, DateTimeOffset.Now);
         return Write(Outcome.Ok($"State: {StateFile.ToKey(state)}."), parsed, stdout, stderr);
+    }
+
+    /// <summary><c>sforge ui ...</c> (T4-4): drive a WPF app by AutomationId.</summary>
+    private static int RunUi(Arguments parsed, string cwd, TextWriter stdout, TextWriter stderr)
+    {
+        // The session file lives in the workshop's untracked .sforge folder, or next to the temp files elsewhere.
+        var session = parsed.Option("session")
+            ?? (Sforge.Core.Repo.RepoLocation.Find(cwd) is { } location
+                ? Path.Combine(location.WorktreeTop, Workshop.LocalFolderName, "ui-session.json")
+                : Path.Combine(Path.GetTempPath(), "sforge-ui-session.json"));
+        var p = parsed.Positional;
+        var seconds = TimeSpan.FromSeconds(double.Parse(parsed.Option("timeout") ?? "10", System.Globalization.CultureInfo.InvariantCulture));
+        var outcome = p.ElementAtOrDefault(1) switch
+        {
+            "launch" when p.Count >= 3 => Sforge.Ui.UiTool.Launch(session, Path.GetFullPath(p[2], cwd), parsed.Option("args"), parsed.Option("cwd"), seconds),
+            "doctor" => Sforge.Ui.UiTool.Doctor(session),
+            "tree" => Sforge.Ui.UiTool.Tree(session, parsed.Option("id"), int.Parse(parsed.Option("depth") ?? "6", System.Globalization.CultureInfo.InvariantCulture)),
+            "click" when p.Count >= 3 => Sforge.Ui.UiTool.Click(session, p[2]),
+            "type" when p.Count >= 4 => Sforge.Ui.UiTool.Type(session, p[2], p[3]),
+            "select" when p.Count >= 4 => Sforge.Ui.UiTool.Select(session, p[2], p[3]),
+            "read" when p.Count >= 3 => Sforge.Ui.UiTool.Read(session, p[2]),
+            "wait" when p.Count >= 3 && parsed.Option("match") is { } match => Sforge.Ui.UiTool.Wait(session, p[2], match, seconds),
+            "screenshot" when p.Count >= 3 => Sforge.Ui.UiTool.Screenshot(session, Path.GetFullPath(p[2], cwd), parsed.Option("id")),
+            "close" => Sforge.Ui.UiTool.Close(session),
+            _ => null,
+        };
+        return outcome is null
+            ? UsageError(stderr,
+                "Usage: sforge ui launch <exe> [--args \"...\"] [--cwd <folder>] [--timeout 10]\n" +
+                "       sforge ui doctor | tree [--id <AutomationId>] [--depth 6] | close\n" +
+                "       sforge ui click <id> | type <id> <text> | select <id> <item> | read <id>\n" +
+                "       sforge ui wait <id> --match \"<regex>\" [--timeout 10] | screenshot <file.png> [--id <id>]\n" +
+                "       Common: [--session <file>]")
+            : Write(outcome, parsed, stdout, stderr);
     }
 
     /// <summary><c>sforge serial list | expect | log | doctor</c> (T4-5).</summary>
@@ -359,6 +395,8 @@ public static class Program
                                                            Record a verification result for HEAD
           check pr                                         Check that the PR may open
           pr body                                          Draft the PR description into .sforge/pr-body.md
+          ui launch | doctor | tree | click | type | select | read | wait | screenshot | close
+                                                           Drive a WPF app by AutomationId (run 'sforge ui' for options)
           serial list | expect | log | doctor --port <COMn> ...
                                                            Talk to a device over a serial port (run 'sforge serial' for options)
           release plan [--pre alpha|beta|rc]               Recommend the next version and draft the CHANGELOG
