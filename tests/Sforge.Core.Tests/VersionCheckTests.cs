@@ -126,8 +126,13 @@ public sealed class VersionCheckTests : IDisposable
 
         Assert.Empty(Toolchains(data));
         Assert.Equal("files", data["source"]!.GetValue<string>());
-        Assert.Empty(data["scripts"]!.AsArray());
         Assert.Null(data["propose"]);
+
+        // The shipped scripts are still compared with the bundled ones; they match, so nothing is to do.
+        var scripts = data["scripts"]!.AsArray();
+        Assert.Equal(3, scripts.Count);
+        Assert.All(scripts, s => Assert.Equal("current", s!["state"]!.GetValue<string>()));
+        Assert.Empty(VersionCheck.Warnings(VersionCheck.Inspect(repo.Root, SforgeConfig.Locate(repo.Root), _bundled)));
     }
 
     [Theory]
