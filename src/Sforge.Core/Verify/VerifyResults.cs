@@ -56,7 +56,8 @@ public sealed class VerifyResults
     public static bool IsPass(string result) => result is "PASS" or "PASS+NOTES";
 
     /// <summary><c>sforge verify record</c>.</summary>
-    public static Outcome Record(string directory, string caseId, string result, string? by, string? evidence, string? note, DateTimeOffset now)
+    public static Outcome Record(string directory, string caseId, string result, string? by, string? evidence, string? note, DateTimeOffset now,
+        string? lessonsRoot = null)
     {
         var normalized = result.ToUpperInvariant();
         if (!ResultValues.Contains(normalized))
@@ -93,6 +94,7 @@ public sealed class VerifyResults
         var results = Load(workshop);
         results.Results.Add(new CaseResult(caseId, level, normalized, commit, who, evidence, note, now));
         results.Save(workshop);
+        Lessons.LessonCommands.RecordVerification(workshop.WorktreePath, caseId, normalized, note, now, lessonsRoot);
         return Outcome.Ok($"{caseId}: {normalized} at {commit[..7]} (by {who}).", new { caseId, result = normalized, commit });
     }
 }

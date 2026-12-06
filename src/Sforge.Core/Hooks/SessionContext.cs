@@ -38,6 +38,8 @@ public static class SessionContext
             text.AppendLine("- Class B decisions (scope, user-visible behavior, framework, architecture, data flow, interfaces) belong to the developer: propose with reasons, ask in one batch.");
             text.AppendLine("- Class C work (code, tests, local commits, task branch pushes, prototypes) proceeds without asking; report it afterwards.");
             text.AppendLine("- Never edit the locked tests of a task. Never claim done without evidence from the real artifact.");
+            var exe = string.IsNullOrEmpty(executablePath) ? "sforge" : executablePath.Replace('\\', '/');
+            text.AppendLine($"- When the developer corrects you, or declines a confirmation, record it at once: \"{exe}\" lessons add --kind <slug> --scope <project|sforge> --what \"...\" (/sforge:lessons says how). A kind that repeats gets a structural fix.");
 
             var workshop = new Workshop(location.WorktreeTop);
             if (workshop.IsWorkshop)
