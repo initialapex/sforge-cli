@@ -104,6 +104,81 @@ public sealed class VersionCheckTests : IDisposable
         Assert.Equal("none", CheckJson(none.Root, null)["source"]!.GetValue<string>());
     }
 
+    private const string XunitProject =
+        "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup>"
+        + "<PackageReference Include=\"Microsoft.NET.Test.Sdk\" Version=\"17.14.1\" />"
+        + "<PackageReference Include=\"xunit\" Version=\"2.9.3\" />"
+        + "</ItemGroup></Project>";
+
+    [Fact]
+    [Trait("AC", "version.plugin-layout")]
+    public void ThePluginLayout_HasNoToolchainAndItsVersionInFiles()
+    {
+        var repo = Repo(
+            (".sforge.json", "{ \"version\": 1, \"versionFiles\": [\".claude-plugin/plugin.json\"] }"),
+            (".claude-plugin/plugin.json", "{ \"version\": \"0.1.0\" }"),
+            ("skills/git-version/scripts/Update-GitVersion.ps1", Script("sforge-script: Update-GitVersion 1.2.0", "body")),
+            ("skills/git-version/scripts/GitVersion.targets", Script("sforge-script: GitVersion.targets 1.2.0", "targets")),
+            ("skills/git-version/scripts/GitVersion.cmake", Script("sforge-script: GitVersion.cmake 1.2.0", "cmake")),
+            ("tests/X.Tests/X.Tests.csproj", XunitProject));
+
+        var data = CheckJson(repo.Root, _bundled);
+
+        Assert.Empty(Toolchains(data));
+        Assert.Equal("files", data["source"]!.GetValue<string>());
+        Assert.Null(data["propose"]);
+
+        // The shipped scripts are still compared with the bundled ones; they match, so nothing is to do.
+        var scripts = data["scripts"]!.AsArray();
+        Assert.Equal(3, scripts.Count);
+        Assert.All(scripts, s => Assert.Equal("current", s!["state"]!.GetValue<string>()));
+        Assert.Empty(VersionCheck.Warnings(VersionCheck.Inspect(repo.Root, SforgeConfig.Locate(repo.Root), _bundled)));
+    }
+
+    [Theory]
+    [Trait("AC", "version.test-projects")]
+    [InlineData("tests/X.Tests/X.Tests.csproj", XunitProject)]
+    [InlineData("tests/X.Tests/X.Tests.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup></Project>")]
+    [InlineData("Checks/Checks.csproj", "<Project Sdk=\"MSTest.Sdk/3.6.0\"></Project>")]
+    [InlineData("Specs/Specs.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><PackageReference Include=\"NUnit\" Version=\"4.2.2\" /></ItemGroup></Project>")]
+    public void ATestProjectAlone_IsNoToolchain(string file, string content)
+    {
+        var repo = Repo((file, content));
+
+        var data = CheckJson(repo.Root, null);
+
+        Assert.Empty(Toolchains(data));
+        Assert.Equal("none", data["source"]!.GetValue<string>());
+        Assert.Null(data["propose"]);
+    }
+
+    [Fact]
+    [Trait("AC", "version.test-projects")]
+    public void ATestFrameworkInDirectoryBuildProps_MakesTheProjectsBelowTestProjects()
+    {
+        var repo = Repo(
+            ("tests/Directory.Build.props", "<Project><ItemGroup><PackageReference Include=\"xunit.v3\" Version=\"3.0.0\" /></ItemGroup></Project>"),
+            ("tests/A/A.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />"));
+
+        Assert.Empty(Toolchains(CheckJson(repo.Root, null)));
+    }
+
+    [Fact]
+    [Trait("AC", "version.test-projects")]
+    public void ATestProjectNextToAnApplication_StillFindsMsbuild()
+    {
+        var withApp = Repo(("tests/X.Tests/X.Tests.csproj", XunitProject), ("src/App/App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />"));
+        var data = CheckJson(withApp.Root, null);
+        Assert.Equal(["msbuild"], Toolchains(data));
+        Assert.Equal("git-version", data["propose"]!.GetValue<string>());
+
+        var generator = Repo(("tools/Update-GitVersion.ps1", Script("sforge-script: Update-GitVersion 1.2.0", "body")),
+            ("Driver/Driver.vcxproj", "<Project />"));
+        var generatorData = CheckJson(generator.Root, null);
+        Assert.Equal(["msbuild"], Toolchains(generatorData));
+        Assert.Equal("git-version", generatorData["source"]!.GetValue<string>());
+    }
+
     private Dictionary<string, string> States(TempRepo repo) =>
         VersionCheck.Inspect(repo.Root, SforgeConfig.Locate(repo.Root), _bundled).Scripts.ToDictionary(s => s.Name, s => s.State);
 

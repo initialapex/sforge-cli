@@ -66,8 +66,9 @@ public static class LockCommands
             LockCheckMode.Head => new FileSource.Commit("HEAD"),
             _ => new FileSource.WorkingTree(),
         };
-        var items = LockService.BaselineItems(git, baseline);
-        var violations = LockService.Compare(items, LockService.Snapshot(git, source, baseline.CaseIds), allowed);
+        var testPaths = SforgeConfig.Locate(location.MainRoot).TestPaths;
+        var items = LockService.BaselineItems(git, baseline, testPaths);
+        var violations = LockService.Compare(items, LockService.Snapshot(git, source, baseline.CaseIds, testPaths), allowed);
         return violations.Count == 0
             ? Outcome.Ok($"{items.Count} locked items unchanged since {baseline.TargetSha[..7]}.",
                 new { locked = items.Count, target = baseline.TargetSha, unlocks = baseline.Unlocks.Count })
@@ -89,7 +90,7 @@ public static class LockCommands
             return Outcome.Ok("No target commit on this branch: nothing is locked yet.", new { items = Array.Empty<LockedItem>() });
         }
 
-        var items = LockService.BaselineItems(git, baseline).Values.ToList();
+        var items = LockService.BaselineItems(git, baseline, SforgeConfig.Locate(location.MainRoot).TestPaths).Values.ToList();
         var lines = items.Select(i => $"{i.Kind,-8} {i.Key}{(i.CaseId is null ? string.Empty : $"  ({i.CaseId})")}");
         return Outcome.Ok($"Locked since {baseline.TargetSha[..7]} ({baseline.TaskId}):\n" + string.Join("\n", lines),
             new { target = baseline.TargetSha, items, unlocks = baseline.Unlocks });
@@ -114,7 +115,7 @@ public static class LockCommands
 
             // Only test source can hold locked items; everything else passes without starting git.
             var isSource = TestLocator.IsCSharp(filePath) || TestLocator.IsC(filePath);
-            if (!isSource || !TestLocator.IsTestPath(filePath))
+            if (!isSource)
             {
                 return null;
             }
@@ -126,6 +127,14 @@ public static class LockCommands
                 return null;
             }
 
+            // The project files on disk decide whether the file is test code, without listing the repository.
+            var relative = Path.GetRelativePath(location.WorktreeTop, filePath).Replace('\\', '/');
+            var testPaths = SforgeConfig.Locate(location.MainRoot).TestPaths;
+            if (!TestScope.OnDisk(location.WorktreeTop, testPaths).IsTest(relative))
+            {
+                return null;
+            }
+
             var git = new GitRunner(location.WorktreeTop);
             var baseline = LockService.FindBaseline(git, BaseRef(location, null));
             if (baseline is null)
@@ -133,7 +142,6 @@ public static class LockCommands
                 return null;
             }
 
-            var relative = Path.GetRelativePath(location.WorktreeTop, filePath).Replace('\\', '/');
             var before = File.Exists(filePath) ? File.ReadAllText(filePath) : string.Empty;
             var after = Apply(tool, toolInput!, before);
             if (after is null)
@@ -141,9 +149,9 @@ public static class LockCommands
                 return null;
             }
 
-            var current = LockService.Snapshot(git, new FileSource.WorkingTree(), baseline.CaseIds,
+            var current = LockService.Snapshot(git, new FileSource.WorkingTree(), baseline.CaseIds, testPaths,
                 new Dictionary<string, string?> { [relative] = after });
-            var violations = LockService.Compare(LockService.BaselineItems(git, baseline), current, [])
+            var violations = LockService.Compare(LockService.BaselineItems(git, baseline, testPaths), current, [])
                 .Where(v => v.Key == relative || v.Key.StartsWith(relative + "::", StringComparison.Ordinal))
                 .ToList();
             if (violations.Count == 0)

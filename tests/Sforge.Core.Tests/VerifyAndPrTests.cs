@@ -50,6 +50,49 @@ public sealed class VerifyAndPrTests : IDisposable
     }
 
     [Fact]
+    [Trait("AC", "verify.recorder-default")]
+    public void Record_WithoutBy_NamesTheSession()
+    {
+        var outcome = Record("panel.rows", "PASS");
+
+        Assert.Equal(ExitCodes.Ok, outcome.ExitCode);
+        Assert.Contains("(by session)", outcome.Message);
+        Assert.Equal("session", VerifyResults.Load(new Workshop(_worktree)).Results.Single().By);
+
+        Record("panel.led", "PASS", by: "developer");
+        PrCommands.Body(_worktree);
+        var row = File.ReadAllLines(Path.Combine(_worktree, ".sforge", "pr-body.md")).Single(l => l.StartsWith("| `panel.rows`", StringComparison.Ordinal));
+        Assert.Contains("| session |", row);
+    }
+
+    [Fact]
+    [Trait("AC", "verify.recorder-values")]
+    public void Record_AcceptsOnlyTheKnownRecorders()
+    {
+        Assert.Equal(ExitCodes.Ok, Record("panel.rows", "PASS", by: "verifier").ExitCode);
+        Assert.Equal(ExitCodes.Ok, Record("panel.rows", "PASS", by: "Developer").ExitCode);
+        Assert.Equal(["verifier", "developer"], VerifyResults.Load(new Workshop(_worktree)).Results.Select(r => r.By));
+
+        var unknown = Record("panel.rows", "PASS", by: "bob");
+        Assert.Equal(ExitCodes.Error, unknown.ExitCode);
+        Assert.Contains("developer", unknown.Message);
+        Assert.Contains("verifier", unknown.Message);
+        Assert.Contains("session", unknown.Message);
+        Assert.Equal(2, VerifyResults.Load(new Workshop(_worktree)).Results.Count);
+    }
+
+    [Fact]
+    [Trait("AC", "verify.recorder-values")]
+    public void ManualCases_StillPassOnlyWithTheDeveloper()
+    {
+        Assert.Equal(ExitCodes.Error, Record("panel.led", "PASS").ExitCode);
+        Assert.Equal(ExitCodes.Error, Record("panel.led", "PASS", by: "session").ExitCode);
+        Assert.Equal(ExitCodes.Ok, Record("panel.led", "PASS", by: "developer").ExitCode);
+        Assert.Equal(ExitCodes.Ok, Record("panel.led", "FAIL").ExitCode);
+        Assert.Equal("session", VerifyResults.Load(new Workshop(_worktree)).Results.Last().By);
+    }
+
+    [Fact]
     public void ThePrGate_NeedsEveryCasePassedAtHead()
     {
         Assert.Contains("no verification result", PrCommands.Check(_worktree).Message);

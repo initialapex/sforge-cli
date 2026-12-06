@@ -96,7 +96,7 @@ public static class Program
                     "spec" => Write(WorkshopCommands.CheckSpec(cwd), parsed, stdout, stderr),
                     "pr" => Write(PrCommands.Check(cwd), parsed, stdout, stderr),
                     "automation-id" => Write(Sforge.Core.Checks.AutomationIdCheck.Run(cwd, parsed.Option("base"), parsed.Flag("all")), parsed, stdout, stderr),
-                    _ => UsageError(stderr, "Usage: sforge check spec"),
+                    _ => UsageError(stderr, "Usage: sforge check spec | pr | automation-id [--base <ref>] [--all]"),
                 };
             case "lint":
                 return parsed.Positional.ElementAtOrDefault(1) == "playbooks"
@@ -117,7 +117,7 @@ public static class Program
                 return parsed.Positional.ElementAtOrDefault(1) == "record" && parsed.Positional.Count >= 4
                     ? Write(VerifyResults.Record(cwd, parsed.Positional[2], parsed.Positional[3], parsed.Option("by"),
                         parsed.Option("evidence"), parsed.Option("note"), DateTimeOffset.Now), parsed, stdout, stderr)
-                    : UsageError(stderr, "Usage: sforge verify record <case id> <PASS|PASS+NOTES|FAIL|INCONCLUSIVE> [--evidence <path>] [--note \"...\"] [--by developer]");
+                    : UsageError(stderr, "Usage: sforge verify record <case id> <PASS|PASS+NOTES|FAIL|INCONCLUSIVE> [--evidence <path>] [--note \"...\"] [--by developer|verifier|session]");
             case "lessons":
                 return RunLessons(parsed, cwd, stdout, stderr);
             case "pr":
@@ -273,7 +273,10 @@ public static class Program
         }
     }
 
-    /// <summary>Hook entry points: <c>hook claude pre-tool-use</c>, <c>hook claude state &lt;state&gt;</c>, <c>hook git commit-msg &lt;file&gt;</c>.</summary>
+    /// <summary>
+    /// Hook entry points: <c>hook claude pre-tool-use | pre-edit | post-edit | session-start | state &lt;state&gt;</c>
+    /// and <c>hook git commit-msg &lt;file&gt;</c>.
+    /// </summary>
     private static int RunHook(Arguments parsed, TextReader stdin, TextWriter stdout, TextWriter stderr, string cwd)
     {
         var kind = parsed.Positional.ElementAtOrDefault(1);
@@ -385,13 +388,6 @@ public static class Program
         return outcome.ExitCode;
     }
 
-    /// <summary>A planned command that a later milestone implements; the playbooks fall back to a manual check.</summary>
-    private static int NotYet(TextWriter stderr, string command, string milestone)
-    {
-        stderr.WriteLine($"sforge {command} is not available yet (planned for milestone {milestone}). Do this step by hand and say so in the report.");
-        return ExitCodes.Error;
-    }
-
     private static int UsageError(TextWriter stderr, string message)
     {
         stderr.WriteLine(message);
@@ -432,8 +428,8 @@ public static class Program
           target                                           Check, run, and commit the target tests (starts the lock)
           lock check [--staged|--head] [--base <ref>] [--message-file <file>] | lock list
                                                            Compare locked tests with the target commit
-          verify record <case> <result> [--evidence <path>] [--note "..."] [--by developer]
-                                                           Record a verification result for HEAD
+          verify record <case> <result> [--evidence <path>] [--note "..."] [--by developer|verifier|session]
+                                                           Record a verification result for HEAD (--by: who verified; session by default)
           lessons add --kind <slug> --scope <project|sforge> --what "..." [--where "..."] [--fix "..."]
                                                            Record a correction (kept on this machine only)
           lessons list [--task <id>]                       This repository's corrections by kind; repeated kinds marked
@@ -445,14 +441,14 @@ public static class Program
           serial list | expect | log | doctor --port <COMn> ...
                                                            Talk to a device over a serial port (run 'sforge serial' for options)
           release plan [--pre alpha|beta|rc] | start --version X.Y.Z | tag alpha|beta|rc | finish [--yes]
+                                                           Plan the version, start the release branch, tag a pre-release, finish
+                                                           (finish merges into main, tags, merges back into develop, and pushes)
           version check [--scripts <folder>]               Toolchains, version source, copied generator scripts
-                                                           (the release steps themselves come in milestone M6)
           guard --command "<command>" [--cwd <folder>]     Check whether a command needs confirmation
           progress init | show | set <step id> <done|doing|todo|na> [--note "..."]
                                                            The playbook checklist in this workshop's Progress
-          hook claude pre-tool-use | claude pre-edit | claude session-start | claude state <state> | git commit-msg <file>
-                                                           Hook entry points
-                                                           Hook entry points
+          hook claude pre-tool-use | claude pre-edit | claude post-edit | claude session-start | claude state <state>
+               | git commit-msg <file>                     Hook entry points
           --version                                        Print the version
 
         Add --json to get machine-readable output.

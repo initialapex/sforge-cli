@@ -37,20 +37,20 @@ public static class TargetCommand
         }
 
         var git = new GitRunner(workshop.WorktreePath);
-        var reader = new GitFileReader(git);
-        var files = reader.Read(new FileSource.WorkingTree(), reader.ListFiles(new FileSource.WorkingTree()).Where(TestLocator.IsTestPath));
+        var config = SforgeConfig.Locate(Repo.RepoLocation.Find(workshop.WorktreePath)!.MainRoot);
+        var files = LockService.TestFiles(git, new FileSource.WorkingTree(), config.TestPaths);
         var tagged = TestLocator.FindTagged(files, autoIds);
         var missing = autoIds.Where(id => tagged.All(t => t.CaseId != id)).ToList();
         if (missing.Count > 0)
         {
             return Outcome.Error("These auto cases have no tagged test:\n- " + string.Join("\n- ", missing)
-                + "\nTag tests with [Trait(\"AC\", \"<id>\")], [TestCategory(\"<id>\")], [Property(\"AC\", \"<id>\")], or a C test name that contains the id.",
+                + "\nTag tests with [Trait(\"AC\", \"<id>\")], [TestCategory(\"<id>\")], [Property(\"AC\", \"<id>\")], or a C test name that contains the id."
+                + "\nTests count only in test code: a project that references a test framework, or testPaths in .sforge.json.",
                 new { missing });
         }
 
         // A refactor locks characterization tests, which pass already; every other type expects red.
         var expectPass = req.Type == "refactor";
-        var config = SforgeConfig.Locate(Repo.RepoLocation.Find(workshop.WorktreePath)!.MainRoot);
         var logFolder = Path.Combine(workshop.LocalFolder, "evidence", "target");
         Directory.CreateDirectory(logFolder);
         var runs = new List<TargetRun>();

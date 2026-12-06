@@ -22,7 +22,10 @@ public static partial class TestLocator
     [GeneratedRegex(@"^[ \t]*(?:static[ \t]+)?(?:void|int|bool)[ \t]+(\w+)[ \t]*\([^;{]*\)[ \t]*\n?[ \t]*\{", RegexOptions.Multiline)]
     private static partial Regex CFunctionStart();
 
-    /// <summary>True for files that belong to test code: a path segment that contains "test".</summary>
+    /// <summary>
+    /// The path rule of <see cref="TestScope"/>: a path segment that contains "test". It decides only for files
+    /// outside every project folder when <c>testPaths</c> is not set.
+    /// </summary>
     public static bool IsTestPath(string path) =>
         path.Replace('\\', '/').Split('/').SkipLast(1).Any(s => s.Contains("test", StringComparison.OrdinalIgnoreCase))
         || System.IO.Path.GetFileNameWithoutExtension(path).Contains("test", StringComparison.OrdinalIgnoreCase);
@@ -35,13 +38,13 @@ public static partial class TestLocator
     /// <summary>The case id as it appears in a C test name: <c>device-list.refresh</c> becomes <c>device_list_refresh</c>.</summary>
     public static string CName(string caseId) => caseId.Replace('.', '_').Replace('-', '_');
 
-    /// <summary>All tagged tests in the files (C# attributes; C names that contain a known case id).</summary>
+    /// <summary>All tagged tests in the test files (C# attributes; C names that contain a known case id).</summary>
     public static List<TaggedTest> FindTagged(IReadOnlyDictionary<string, string?> files, IReadOnlyCollection<string> knownCaseIds)
     {
         var result = new List<TaggedTest>();
         foreach (var (path, content) in files)
         {
-            if (content is null || !IsTestPath(path))
+            if (content is null)
             {
                 continue;
             }
@@ -72,11 +75,14 @@ public static partial class TestLocator
         return result;
     }
 
-    /// <summary>Builds the locked items of a snapshot: tagged tests, their helpers, and their data files.</summary>
+    /// <summary>
+    /// Builds the locked items of a snapshot from its test files (<see cref="TestScope"/>): tagged tests, their
+    /// helpers, and their data files.
+    /// </summary>
     public static List<LockedItem> Locate(IReadOnlyDictionary<string, string?> files, IReadOnlyCollection<string> knownCaseIds)
     {
         var items = new Dictionary<string, LockedItem>(StringComparer.Ordinal);
-        var csharpFiles = files.Where(f => f.Value is not null && IsTestPath(f.Key) && IsCSharp(f.Key))
+        var csharpFiles = files.Where(f => f.Value is not null && IsCSharp(f.Key))
             .ToDictionary(f => f.Key, f => CSharpSyntaxTree.ParseText(f.Value!).GetRoot(), StringComparer.Ordinal);
 
         // Every named declaration of the test code, for resolving helpers by name.
@@ -133,7 +139,7 @@ public static partial class TestLocator
         }
 
         // C tests: the whole function body; helpers of C tests are covered at file level.
-        foreach (var (path, content) in files.Where(f => f.Value is not null && IsTestPath(f.Key) && IsC(f.Key)))
+        foreach (var (path, content) in files.Where(f => f.Value is not null && IsC(f.Key)))
         {
             foreach (var (name, body) in CFunctions(content!))
             {

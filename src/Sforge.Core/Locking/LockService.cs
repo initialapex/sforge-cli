@@ -82,13 +82,13 @@ public static partial class LockService
             .ToList();
 
     /// <summary>The locked items at the baseline: the target commit, with agreed unlocks re-baselined.</summary>
-    public static Dictionary<string, LockedItem> BaselineItems(GitRunner git, LockBaseline baseline)
+    public static Dictionary<string, LockedItem> BaselineItems(GitRunner git, LockBaseline baseline, IReadOnlyList<string>? testPaths)
     {
         var caseIds = baseline.CaseIds;
-        var items = Snapshot(git, new FileSource.Commit(baseline.TargetSha), caseIds).ToDictionary(i => i.Key, StringComparer.Ordinal);
+        var items = Snapshot(git, new FileSource.Commit(baseline.TargetSha), caseIds, testPaths).ToDictionary(i => i.Key, StringComparer.Ordinal);
         foreach (var group in baseline.Unlocks.GroupBy(u => u.Sha))
         {
-            var later = Snapshot(git, new FileSource.Commit(group.Key), caseIds).ToDictionary(i => i.Key, StringComparer.Ordinal);
+            var later = Snapshot(git, new FileSource.Commit(group.Key), caseIds, testPaths).ToDictionary(i => i.Key, StringComparer.Ordinal);
             foreach (var (_, name, _) in group)
             {
                 foreach (var key in items.Keys.Where(k => Matches(items[k], name)).ToList())
@@ -108,19 +108,32 @@ public static partial class LockService
         return items;
     }
 
-    /// <summary>Locked items computed from the test files of a source.</summary>
+    /// <summary>Locked items computed from the test files of a source (<see cref="TestFiles"/>).</summary>
     public static List<LockedItem> Snapshot(GitRunner git, FileSource source, IReadOnlyCollection<string> caseIds,
+        IReadOnlyList<string>? testPaths, IReadOnlyDictionary<string, string?>? overrides = null) =>
+        TestLocator.Locate(TestFiles(git, source, testPaths, overrides), caseIds);
+
+    /// <summary>
+    /// The test code of a source with its contents. The scope is judged from the same source, so a commit's own
+    /// project files decide which of its files are test code. <paramref name="overrides"/> replaces contents
+    /// (an edit that is not on disk yet).
+    /// </summary>
+    public static Dictionary<string, string?> TestFiles(GitRunner git, FileSource source, IReadOnlyList<string>? testPaths,
         IReadOnlyDictionary<string, string?>? overrides = null)
     {
         var reader = new GitFileReader(git);
-        var paths = reader.ListFiles(source).Where(TestLocator.IsTestPath).ToList();
-        var files = new Dictionary<string, string?>(reader.Read(source, paths), StringComparer.Ordinal);
+        var all = reader.ListFiles(source);
+        var scope = TestScope.FromFiles(all, reader.Read(source, all.Where(TestScope.IsMsBuildFile)), testPaths);
+        var files = new Dictionary<string, string?>(reader.Read(source, all.Where(scope.IsTest)), StringComparer.Ordinal);
         foreach (var (path, content) in overrides ?? new Dictionary<string, string?>())
         {
-            files[path] = content;
+            if (scope.IsTest(path))
+            {
+                files[path] = content;
+            }
         }
 
-        return TestLocator.Locate(files, caseIds);
+        return files;
     }
 
     /// <summary>Compares the current items with the baseline; items named in <paramref name="allowed"/> are skipped.</summary>
