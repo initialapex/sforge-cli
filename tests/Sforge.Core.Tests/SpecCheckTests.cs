@@ -90,7 +90,7 @@ public class SpecCheckTests
     public void Phase_IsRewrittenInPlace()
     {
         using var repo = new TempRepo();
-        SetupService.Run(new SetupOptions(repo.Root, null, false));
+        repo.SetUpSforge();
         TaskService.Start(new StartOptions(repo.Root, "feat", "x", null, null, DateTimeOffset.UnixEpoch));
         var worktree = Path.Combine(repo.Root, ".claude", "worktrees", "19700101-x");
         var workshop = new Workshop(worktree);

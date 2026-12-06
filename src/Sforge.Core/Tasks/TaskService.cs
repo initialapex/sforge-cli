@@ -57,12 +57,12 @@ public static partial class TaskService
         }
 
         var root = location.MainRoot;
-        if (!SforgeConfig.Exists(root))
+        if (!SforgeConfig.IsSetUp(root))
         {
             return Outcome.Error($"sforge is not set up in {root}. Run /sforge:setup first.");
         }
 
-        var config = SforgeConfig.Load(root);
+        var config = SforgeConfig.Locate(root);
         var git = new GitRunner(root);
         var id = TaskId.Create(DateOnly.FromDateTime(options.Now.Date), options.Name);
         var branch = type == TaskType.Hotfix ? $"hotfix/v{options.HotfixVersion}" : $"{type.ToKey()}/{options.Name}";
@@ -133,7 +133,7 @@ public static partial class TaskService
     /// <summary>Lists the task worktrees that hold a req file.</summary>
     public static List<WorkshopInfo> FindWorkshops(string mainRoot)
     {
-        var config = SforgeConfig.Load(mainRoot);
+        var config = SforgeConfig.Locate(mainRoot);
         var worktreeRoot = RepoLocation.Normalize(Path.Combine(mainRoot, config.WorktreeRoot));
         var git = new GitRunner(mainRoot);
         var porcelain = git.Run("worktree", "list", "--porcelain").Output;
@@ -191,7 +191,7 @@ public static partial class TaskService
             return found;
         }
 
-        var config = SforgeConfig.Load(mainRoot!);
+        var config = SforgeConfig.Locate(mainRoot!);
         var git = new GitRunner(mainRoot!);
         var lost = UnmergedCommits(git, config, workshop!.Branch);
         if (!confirmed)
@@ -218,7 +218,7 @@ public static partial class TaskService
             return found;
         }
 
-        var config = SforgeConfig.Load(mainRoot!);
+        var config = SforgeConfig.Locate(mainRoot!);
         var git = new GitRunner(mainRoot!);
         if (git.HasRemote(config.Remote))
         {
@@ -288,7 +288,7 @@ public static partial class TaskService
     /// Picks the start point among the local and the remote base branch: the one that contains the other,
     /// so neither unpushed local commits nor newer remote commits are left out.
     /// </summary>
-    private static (string? Ref, string? Error) ResolveBase(GitRunner git, SforgeConfig config)
+    internal static (string? Ref, string? Error) ResolveBase(GitRunner git, SforgeConfig config)
     {
         var local = git.BranchExists(config.BaseBranch) ? config.BaseBranch : null;
         var remote = git.RemoteBranchExists(config.Remote, config.BaseBranch) ? $"{config.Remote}/{config.BaseBranch}" : null;

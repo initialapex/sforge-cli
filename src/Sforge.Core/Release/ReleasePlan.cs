@@ -46,7 +46,7 @@ public static partial class ReleasePlan
             return Outcome.Error($"{directory} is not inside a git repository.");
         }
 
-        var config = SforgeConfig.Load(location.MainRoot);
+        var config = SforgeConfig.Locate(location.MainRoot);
         var git = new GitRunner(location.MainRoot);
         var develop = git.RemoteBranchExists(config.Remote, config.BaseBranch) ? $"{config.Remote}/{config.BaseBranch}" : config.BaseBranch;
         var tags = git.Run("tag", "--merged", develop, "--list", "v*", "--sort=-v:refname").Output

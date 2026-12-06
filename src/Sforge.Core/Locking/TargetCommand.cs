@@ -50,7 +50,7 @@ public static class TargetCommand
 
         // A refactor locks characterization tests, which pass already; every other type expects red.
         var expectPass = req.Type == "refactor";
-        var config = SforgeConfig.Load(Repo.RepoLocation.Find(workshop.WorktreePath)!.MainRoot);
+        var config = SforgeConfig.Locate(Repo.RepoLocation.Find(workshop.WorktreePath)!.MainRoot);
         var logFolder = Path.Combine(workshop.LocalFolder, "evidence", "target");
         Directory.CreateDirectory(logFolder);
         var runs = new List<TargetRun>();

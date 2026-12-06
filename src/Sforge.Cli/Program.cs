@@ -50,7 +50,7 @@ public static class Program
             case "setup":
                 return Write(SetupService.Run(new SetupOptions(
                     parsed.Option("repo") ?? cwd,
-                    Environment.ProcessPath,
+                    SforgeExecutable,
                     parsed.Flag("replace-hooks-path"))), parsed, stdout, stderr);
             case "start":
                 return Write(TaskService.Start(new StartOptions(
@@ -191,7 +191,7 @@ public static class Program
             }
             case ("claude", "session-start"):
             {
-                var output = SessionContext.Build(ClaudeHooks.CwdOf(stdin.ReadToEnd()), Environment.ProcessPath);
+                var output = SessionContext.Build(ClaudeHooks.CwdOf(stdin.ReadToEnd()), SforgeExecutable);
                 if (output is not null)
                 {
                     stdout.WriteLine(output);
@@ -269,6 +269,16 @@ public static class Program
         stderr.WriteLine("Run 'sforge help' for the commands.");
         return ExitCodes.Usage;
     }
+
+    /// <summary>
+    /// This process's executable when it is sforge itself; null when the CLI runs inside another host
+    /// (tests), so a foreign executable is never recorded for the git hooks.
+    /// </summary>
+    private static string? SforgeExecutable =>
+        Environment.ProcessPath is { } path
+        && string.Equals(Path.GetFileNameWithoutExtension(path), "sforge", StringComparison.OrdinalIgnoreCase)
+            ? path
+            : null;
 
     public static string Version =>
         typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
