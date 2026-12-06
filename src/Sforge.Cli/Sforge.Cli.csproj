@@ -21,5 +21,7 @@
     <ProjectReference Include="..\Sforge.Core\Sforge.Core.csproj" />
     <ProjectReference Include="..\Sforge.Ui\Sforge.Ui.csproj" />
   </ItemGroup>
+  <!-- The version comes from the git tags (tools/Update-GitVersion.ps1). -->
+  <Import Project="..\..\tools\GitVersion.targets" />
 
 </Project>
