@@ -1,0 +1,98 @@
+using System.Text.Json;
+using Sforge.Core.Git;
+using Sforge.Core.Tasks;
+
+namespace Sforge.Core.Verify;
+
+/// <summary>One verification result of an acceptance case, for the commit it covers (T4-7).</summary>
+public sealed record CaseResult(
+    string Case,
+    string Level,
+    string Result,
+    string Commit,
+    string By,
+    string? Evidence,
+    string? Note,
+    DateTimeOffset RecordedAt);
+
+/// <summary>
+/// The verification results of a workshop: <c>.sforge/verify.json</c>, never committed. Only the newest
+/// result of each case counts, and a result covers only the commit it names.
+/// </summary>
+public sealed class VerifyResults
+{
+    public const int CurrentVersion = 1;
+    public const string FileName = "verify.json";
+
+    public static IReadOnlyList<string> ResultValues { get; } = ["PASS", "PASS+NOTES", "FAIL", "INCONCLUSIVE"];
+
+    public int Version { get; set; } = CurrentVersion;
+
+    public List<CaseResult> Results { get; set; } = [];
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true,
+    };
+
+    public static string PathFor(Workshop workshop) => Path.Combine(workshop.LocalFolder, FileName);
+
+    public static VerifyResults Load(Workshop workshop)
+    {
+        var path = PathFor(workshop);
+        return File.Exists(path)
+            ? JsonSerializer.Deserialize<VerifyResults>(File.ReadAllText(path), JsonOptions) ?? new VerifyResults()
+            : new VerifyResults();
+    }
+
+    public void Save(Workshop workshop) =>
+        File.WriteAllText(PathFor(workshop), JsonSerializer.Serialize(this, JsonOptions) + "\n");
+
+    /// <summary>The newest result per case.</summary>
+    public IReadOnlyDictionary<string, CaseResult> Latest() =>
+        Results.GroupBy(r => r.Case).ToDictionary(g => g.Key, g => g.OrderBy(r => r.RecordedAt).Last(), StringComparer.Ordinal);
+
+    public static bool IsPass(string result) => result is "PASS" or "PASS+NOTES";
+
+    /// <summary><c>sforge verify record</c>.</summary>
+    public static Outcome Record(string directory, string caseId, string result, string? by, string? evidence, string? note, DateTimeOffset now)
+    {
+        var normalized = result.ToUpperInvariant();
+        if (!ResultValues.Contains(normalized))
+        {
+            return Outcome.Error($"Unknown result '{result}'. Use {string.Join(", ", ResultValues)}.");
+        }
+
+        var workshop = WorkshopCommands.Find(directory);
+        if (workshop is null)
+        {
+            return Outcome.Error($"{directory} is not inside a workshop.");
+        }
+
+        var cases = ReqDocument.Section(ReqFile.Load(workshop.ReqPath).Body, "Acceptance")?.Entries ?? [];
+        var entry = cases.FirstOrDefault(c => c.Name == caseId);
+        if (entry is null)
+        {
+            return Outcome.Error($"No acceptance case '{caseId}' in the req file.");
+        }
+
+        var level = entry.Field("level") ?? "auto";
+        var who = by ?? "verifier";
+        if (level == "manual" && IsPass(normalized) && who != "developer")
+        {
+            return Outcome.Error($"'{caseId}' is a manual case: only the developer can pass it. Record it with --by developer after they confirm.");
+        }
+
+        if (normalized == "PASS+NOTES" && string.IsNullOrWhiteSpace(note))
+        {
+            return Outcome.Error("PASS+NOTES needs --note.");
+        }
+
+        var commit = new GitRunner(workshop.WorktreePath).Run("rev-parse", "HEAD").Output;
+        var results = Load(workshop);
+        results.Results.Add(new CaseResult(caseId, level, normalized, commit, who, evidence, note, now));
+        results.Save(workshop);
+        return Outcome.Ok($"{caseId}: {normalized} at {commit[..7]} (by {who}).", new { caseId, result = normalized, commit });
+    }
+}

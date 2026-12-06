@@ -1,0 +1,78 @@
+using Sforge.Core.Release;
+using Sforge.Core.Setup;
+
+namespace Sforge.Core.Tests;
+
+public sealed class ReleasePlanTests : IDisposable
+{
+    private static readonly DateOnly Today = new(2026, 12, 6);
+    private readonly TempRepo _repo = new();
+
+    public ReleasePlanTests()
+    {
+        SetupService.Run(new SetupOptions(_repo.Root, null, false));
+        _repo.Git.Run("tag", "v1.2.3");
+        _repo.Git.Run("checkout", "-q", "develop");
+    }
+
+    public void Dispose() => _repo.Dispose();
+
+    /// <summary>Merges a task branch into develop the way sforge does: --no-ff, with the PR title in the body.</summary>
+    private void MergeTask(string branch, string prTitle, string? extra = null)
+    {
+        _repo.Git.Run("checkout", "-q", "-b", branch, "develop");
+        _repo.Commit(_repo.Git, branch.Replace('/', '-') + ".txt", "x", "work");
+        _repo.Git.Run("checkout", "-q", "develop");
+        var message = $"Merge branch '{branch}' into develop\n\n{prTitle}" + (extra is null ? string.Empty : $"\n\n{extra}");
+        _repo.Git.Run("merge", "-q", "--no-ff", "-m", message, branch);
+    }
+
+    private Outcome Plan(string? pre = null) => ReleasePlan.Run(_repo.Root, pre, Today);
+
+    [Fact]
+    public void FixesOnly_RecommendAPatch()
+    {
+        MergeTask("fix/crash", "fix(app): no crash on start");
+        Assert.Contains("Recommended: v1.2.4", Plan().Message);
+    }
+
+    [Fact]
+    public void AFeature_RecommendsAMinor()
+    {
+        MergeTask("fix/crash", "fix(app): no crash on start");
+        MergeTask("feat/export", "feat(export): CSV export");
+        var plan = Plan();
+        Assert.Contains("Recommended: v1.3.0", plan.Message);
+        Assert.Contains("### Features\n\n- CSV export", plan.Message);
+        Assert.Contains("### Fixes\n\n- no crash on start", plan.Message);
+    }
+
+    [Fact]
+    public void ABreakingChange_RecommendsAMajor()
+    {
+        MergeTask("feat/protocol", "feat(protocol): frame v2", "BREAKING CHANGE: v1 devices need a firmware update");
+        var plan = Plan();
+        Assert.Contains("Recommended: v2.0.0", plan.Message);
+        Assert.Contains("### Breaking changes", plan.Message);
+    }
+
+    [Fact]
+    public void PreReleases_CountUp()
+    {
+        MergeTask("feat/export", "feat(export): CSV export");
+        Assert.Contains("Recommended: v1.3.0-rc.1", Plan("rc").Message);
+
+        _repo.Git.Run("tag", "v1.3.0-rc.1");
+        Assert.Contains("Recommended: v1.3.0-rc.2", Plan("rc").Message);
+        Assert.Contains("Recommended: v1.3.0-beta.1", Plan("beta").Message);
+        Assert.Equal(ExitCodes.Error, Plan("gamma").ExitCode);
+    }
+
+    [Fact]
+    public void WithoutAnyRelease_TheFirstVersionIs010()
+    {
+        using var fresh = new TempRepo();
+        SetupService.Run(new SetupOptions(fresh.Root, null, false));
+        Assert.Contains("Recommended: v0.1.0", ReleasePlan.Run(fresh.Root, null, Today).Message);
+    }
+}
