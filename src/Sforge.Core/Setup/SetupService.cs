@@ -184,7 +184,7 @@ public static class SetupService
 
         var config = new SforgeConfig
         {
-            Platform = DetectPlatform(git, options.GlabStatus ?? PlatformDetector.RunGlabStatus),
+            Platform = DetectPlatform(git, options.GlabStatus ?? (() => PlatformDetector.RunGlabStatus(options.ExecutablePath))),
             Languages = DetectLanguages(new GitRunner(worktree)),
         };
         config.Save(worktree);

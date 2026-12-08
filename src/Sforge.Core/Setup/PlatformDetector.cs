@@ -57,12 +57,32 @@ public static partial class PlatformDetector
         return GlabHosts(glabStatus()).Contains(host) ? "gitlab" : "unknown";
     }
 
-    /// <summary>Runs <c>glab auth status</c>; null when glab is not installed.</summary>
-    public static string? RunGlabStatus()
+    /// <summary>
+    /// Runs <c>glab auth status</c> with glab from PATH, else with the glab.exe next to sforge.exe (the offline
+    /// package bundles it there); null when neither answers. <paramref name="start"/> runs one program and returns
+    /// its output, or null when it cannot be started.
+    /// </summary>
+    public static string? RunGlabStatus(string? sforgeExecutable, Func<string, string?> start)
+    {
+        if (start("glab") is { } fromPath)
+        {
+            return fromPath;
+        }
+
+        var folder = sforgeExecutable is null ? null : Path.GetDirectoryName(Path.GetFullPath(sforgeExecutable));
+        var bundled = folder is null ? null : Path.Combine(folder, "glab.exe");
+        return bundled is not null && File.Exists(bundled) ? start(bundled) : null;
+    }
+
+    /// <summary>Runs <c>glab auth status</c> from PATH or next to <paramref name="sforgeExecutable"/>.</summary>
+    public static string? RunGlabStatus(string? sforgeExecutable) => RunGlabStatus(sforgeExecutable, StartGlab);
+
+    /// <summary>Runs <c>&lt;program&gt; auth status</c>; null when the program cannot be started or hangs.</summary>
+    private static string? StartGlab(string program)
     {
         try
         {
-            var info = new ProcessStartInfo("glab", "auth status")
+            var info = new ProcessStartInfo(program, "auth status")
             {
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,

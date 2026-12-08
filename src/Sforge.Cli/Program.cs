@@ -40,11 +40,27 @@ public static class Program
     {
         var parsed = Arguments.Parse(args);
         var command = parsed.Positional.FirstOrDefault();
+
+        // A help request never runs the command: --help or -h anywhere, or "help <command>".
+        var helpFor = command == "help" ? parsed.Positional.ElementAtOrDefault(1)
+            : parsed.Flag("help") || parsed.Positional.Contains("-h") ? command
+            : null;
+        if (helpFor is not null and not ("help" or "-h"))
+        {
+            if (CommandHelp(helpFor) is not { } help)
+            {
+                return UsageError(stderr, $"Unknown command '{helpFor}'.");
+            }
+
+            stdout.WriteLine(help);
+            return ExitCodes.Ok;
+        }
+
         switch (command)
         {
-            case null or "help" or "--help" or "-h":
+            case null or "help" or "-h":
                 stdout.WriteLine(Usage);
-                return command is null ? ExitCodes.Usage : ExitCodes.Ok;
+                return command is null && !parsed.Flag("help") ? ExitCodes.Usage : ExitCodes.Ok;
             case "version" when parsed.Positional.ElementAtOrDefault(1) == "check":
                 return Write(Sforge.Core.Versioning.VersionCheck.Run(cwd, parsed.Option("scripts"), parsed.Option("package-scripts")), parsed, stdout, stderr);
             case "--version" or "version":
@@ -405,6 +421,38 @@ public static class Program
         && string.Equals(Path.GetFileNameWithoutExtension(path), "sforge", StringComparison.OrdinalIgnoreCase)
             ? path
             : null;
+
+    /// <summary>
+    /// The lines of <see cref="Usage"/> that describe one command: each line whose first word is the command,
+    /// with its continuation lines. Null when the usage has no such command.
+    /// </summary>
+    public static string? CommandHelp(string command)
+    {
+        var lines = Usage.Replace("\r\n", "\n").Split('\n');
+        var help = new List<string>();
+        var inCommand = false;
+        foreach (var line in lines)
+        {
+            // A command line is indented by two spaces; a continuation line by more.
+            var isCommandLine = line.StartsWith("  ", StringComparison.Ordinal) && line.Length > 2 && line[2] != ' ';
+            if (isCommandLine)
+            {
+                var firstWord = line.Trim().Split(' ', 2)[0];
+                inCommand = string.Equals(firstWord, command, StringComparison.Ordinal);
+            }
+            else if (!line.StartsWith("   ", StringComparison.Ordinal))
+            {
+                inCommand = false;
+            }
+
+            if (inCommand)
+            {
+                help.Add(line);
+            }
+        }
+
+        return help.Count == 0 ? null : string.Join(Environment.NewLine, help);
+    }
 
     public static string Version =>
         typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion

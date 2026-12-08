@@ -250,6 +250,35 @@ public sealed class LessonsTests : IDisposable
     }
 
     [Fact]
+    [Trait("AC", "lessons.one-event-per-unlock-commit")]
+    public void OneCommitWithSeveralUnlocks_IsOneEvent()
+    {
+        LockCalcTests();
+        const string message =
+            "test: swap the operands\n\n"
+            + "Sforge-Unlock: CalcTests.Add; the spec changed\n"
+            + "Sforge-Unlock: CalcTests; the spec changed\n"
+            + "Sforge-Unlock: tests/Calc.Tests/data.json; the data moved\n";
+
+        Assert.Equal(ExitCodes.Ok, CommitMsgHook(message));
+        Assert.Equal(ExitCodes.Ok, CommitMsgHook(message));
+
+        var lesson = Assert.Single(StoredByTheCli());
+        Assert.Equal("locked-test-changed", lesson.Kind);
+        Assert.Equal("CalcTests.Add, CalcTests, tests/Calc.Tests/data.json", lesson.Where);
+        Assert.Equal("the spec changed; the data moved", lesson.What);
+        var group = Assert.Single((IReadOnlyList<LessonGroup>)LessonCommands.List(_worktree, LessonsEnvironment.Root, null).Data!);
+        Assert.Equal(1, group.Count);
+        Assert.False(group.Repeated);
+
+        // A second agreement is a second event, and the kind is repeated.
+        Assert.Equal(ExitCodes.Ok, CommitMsgHook("test: swap again\n\nSforge-Unlock: CalcTests.Add; the spec changed again\n"));
+        group = Assert.Single((IReadOnlyList<LessonGroup>)LessonCommands.List(_worktree, LessonsEnvironment.Root, null).Data!);
+        Assert.Equal(2, group.Count);
+        Assert.True(group.Repeated);
+    }
+
+    [Fact]
     [Trait("AC", "lessons.unlock-records")]
     public void ARefusedCommit_RecordsNothing()
     {
