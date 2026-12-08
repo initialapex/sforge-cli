@@ -79,7 +79,8 @@ public sealed class LockScopeTests : IDisposable
         var text = new GitRunner(_repo.Root).Run("show", "develop:" + SforgeConfig.FileName).StdOut;
         var config = JsonNode.Parse(text)!.AsObject();
         config["testPaths"] = JsonNode.Parse(json);
-        File.WriteAllText(Path.Combine(_repo.Root, SforgeConfig.FileName), config.ToJsonString());
+        // The task branch carries its own settings, and a worktree reads its own file first.
+        File.WriteAllText(Path.Combine(_worktree, SforgeConfig.FileName), config.ToJsonString());
     }
 
     private Outcome Target() => TargetCommand.Run(_worktree, (_, _) => (1, "Failed: NotImplementedException"));

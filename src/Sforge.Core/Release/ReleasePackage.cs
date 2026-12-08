@@ -51,7 +51,7 @@ public static partial class ReleaseService
 
         var top = location.WorktreeTop;
         var git = new GitRunner(top);
-        var config = SforgeConfig.Locate(location.MainRoot);
+        var config = SforgeConfig.Locate(location);
 
         var (resolved, versionError) = PackageVersion(git, version);
         if (resolved is null)
@@ -72,7 +72,7 @@ public static partial class ReleaseService
 
         if (command.Start is null)
         {
-            return Outcome.Ok($"No package: neither packageCommand in {SforgeConfig.FileName} nor a tracked {VersionCheck.PackageScript}. The release has no package.",
+            return Outcome.Ok($"No package: neither packageCommand in {SforgeConfig.FileName} nor a tracked {VersionCheck.PackageScript} with its {VersionCheck.PackageConfig}. The release has no package.",
                 new { version = resolved, packages = Array.Empty<PackageFile>() });
         }
 
@@ -181,11 +181,10 @@ public static partial class ReleaseService
             return new PackageStart(Prepare(shell, top), config.PackageCommand, null);
         }
 
-        var scripts = git.TryRun("ls-files").Output
+        var scripts = VersionCheck.ProjectPackageScripts(git.TryRun("ls-files").Output
             .Split('\n', StringSplitOptions.RemoveEmptyEntries)
             .Select(f => f.Trim())
-            .Where(f => Path.GetFileName(f).Equals(VersionCheck.PackageScript, StringComparison.OrdinalIgnoreCase))
-            .ToList();
+            .ToList());
         if (scripts.Count == 0)
         {
             return new PackageStart(null, string.Empty, null);

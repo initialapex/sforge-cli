@@ -13,6 +13,9 @@ public sealed class PackageCheckTests : IDisposable
     private const string BundledLine = "sforge-script: New-ReleasePackage.ps1 1.2.0";
     private const string EspIdfCMake = "cmake_minimum_required(VERSION 3.16)\ninclude($ENV{IDF_PATH}/tools/cmake/project.cmake)\nproject(demo)\n";
 
+    // A project's copy of the script has its package.psd1 beside it; without one it is only a template.
+    private static readonly (string File, string Content) Psd1 = ("tools/package.psd1", "@{ Name = 'App' }\n");
+
     private readonly List<TempRepo> _repos = [];
     private readonly string _bundled = Path.Combine(Path.GetTempPath(), "sforge-tests", Guid.NewGuid().ToString("N")[..8], "package");
 
@@ -80,7 +83,7 @@ public sealed class PackageCheckTests : IDisposable
     [Trait("AC", "version.package-state")]
     public void ACopy_IsComparedByVersionAndContent()
     {
-        var current = Repo(("tools/New-ReleasePackage.ps1", Script(BundledLine, "package body")));
+        var current = Repo(("tools/New-ReleasePackage.ps1", Script(BundledLine, "package body")), Psd1);
         var package = Package(current);
         Assert.Equal("current", State(package));
         Assert.Equal("tools/New-ReleasePackage.ps1", package["path"]!.GetValue<string>());
@@ -88,14 +91,14 @@ public sealed class PackageCheckTests : IDisposable
         Assert.Equal("1.2.0", package["bundledVersion"]!.GetValue<string>());
         Assert.Empty(Warnings(current));
 
-        var older = Repo(("tools/New-ReleasePackage.ps1", Script("ss-build-script: New-ReleasePackage 1.1.0", "old body")));
+        var older = Repo(("tools/New-ReleasePackage.ps1", Script("ss-build-script: New-ReleasePackage 1.1.0", "old body")), Psd1);
         Assert.Equal("older", State(Package(older)));
         Assert.Contains(Warnings(older), w => w.Contains("New-ReleasePackage.ps1 is older", StringComparison.Ordinal));
 
-        var newer = Repo(("tools/New-ReleasePackage.ps1", Script("sforge-script: New-ReleasePackage.ps1 1.3.0", "new body")));
+        var newer = Repo(("tools/New-ReleasePackage.ps1", Script("sforge-script: New-ReleasePackage.ps1 1.3.0", "new body")), Psd1);
         Assert.Equal("newer", State(Package(newer)));
 
-        var modified = Repo(("tools/New-ReleasePackage.ps1", Script(BundledLine, "changed body")));
+        var modified = Repo(("tools/New-ReleasePackage.ps1", Script(BundledLine, "changed body")), Psd1);
         Assert.Equal("modified", State(Package(modified)));
         Assert.Contains(Warnings(modified), w => w.Contains("New-ReleasePackage.ps1 was changed", StringComparison.Ordinal));
     }
@@ -104,9 +107,23 @@ public sealed class PackageCheckTests : IDisposable
     [Trait("AC", "version.package-state")]
     public void ACopyWithoutTheBundledScript_IsUnchecked()
     {
-        var repo = Repo(("tools/New-ReleasePackage.ps1", Script(BundledLine, "package body")));
+        var repo = Repo(("tools/New-ReleasePackage.ps1", Script(BundledLine, "package body")), Psd1);
 
         Assert.Equal("unchecked", State(Package(repo, withBundled: false)));
+    }
+
+    [Fact]
+    [Trait("AC", "release.package-template-skipped")]
+    public void AScriptWithoutPackagePsd1_IsATemplate_NotACopy()
+    {
+        const string Template = "skills/release-package/scripts/New-ReleasePackage.ps1";
+        var template = Package(Repo((Template, Script(BundledLine, "package body"))));
+        Assert.Equal("none", State(template));
+        Assert.Null(template["path"]);
+
+        var both = Package(Repo((Template, Script(BundledLine, "package body")), ("tools/New-ReleasePackage.ps1", Script(BundledLine, "package body")), Psd1));
+        Assert.Equal("current", State(both));
+        Assert.Equal("tools/New-ReleasePackage.ps1", both["path"]!.GetValue<string>());
     }
 
     [Theory]
@@ -140,7 +157,7 @@ public sealed class PackageCheckTests : IDisposable
     [Trait("AC", "version.package-propose")]
     public void ACopiedScript_GetsNoProposal()
     {
-        var repo = Repo(("App/App.csproj", "<Project />"), ("tools/New-ReleasePackage.ps1", Script(BundledLine, "package body")));
+        var repo = Repo(("App/App.csproj", "<Project />"), ("tools/New-ReleasePackage.ps1", Script(BundledLine, "package body")), Psd1);
 
         Assert.Null(Package(repo)["propose"]);
     }

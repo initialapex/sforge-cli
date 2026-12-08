@@ -69,7 +69,7 @@ public static class ClaudeHooks
             return new GuardContext(new SforgeConfig().ProtectedBranches, null);
         }
 
-        var config = SforgeConfig.Locate(location.MainRoot);
+        var config = SforgeConfig.Locate(location);
         return new GuardContext(config.ProtectedBranches, new GitRunner(cwd).CurrentBranch());
     }
 

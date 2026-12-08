@@ -135,7 +135,7 @@ public static partial class AutomationIdCheck
 
     private static string? MergeBase(GitRunner git, RepoLocation location, string? baseRef)
     {
-        var reference = baseRef ?? Config.SforgeConfig.Locate(location.MainRoot).BaseBranch;
+        var reference = baseRef ?? Config.SforgeConfig.Locate(location).BaseBranch;
         var result = git.TryRun("merge-base", reference, "HEAD");
         return result.Success ? result.Output : null;
     }

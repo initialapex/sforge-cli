@@ -55,7 +55,7 @@ public sealed class SforgeConfig
     /// <summary>
     /// Command that writes the release packages and prints each as <c>Package: &lt;path&gt;</c>, run by
     /// <c>release package</c> through cmd.exe in the worktree root with <c>SFORGE_VERSION</c> set. Empty: the tracked
-    /// <c>New-ReleasePackage.ps1</c>, if any.
+    /// <c>New-ReleasePackage.ps1</c> that has its <c>package.psd1</c> beside it, if any.
     /// </summary>
     public string? PackageCommand { get; set; }
 
@@ -111,6 +111,15 @@ public sealed class SforgeConfig
     /// </summary>
     public static SforgeConfig Locate(string mainRoot) =>
         FindText(mainRoot) is { } text ? Parse(text) : new SforgeConfig();
+
+    /// <summary>
+    /// The settings that apply where a command runs: inside a task or release worktree, the file that its branch
+    /// commits comes first, so the branch is checked with its own settings; then as <see cref="Locate(string)"/>.
+    /// </summary>
+    public static SforgeConfig Locate(Repo.RepoLocation location) =>
+        location.IsLinkedWorktree && Exists(location.WorktreeTop)
+            ? Parse(File.ReadAllText(PathFor(location.WorktreeTop)))
+            : Locate(location.MainRoot);
 
     /// <summary>True when the file is in the main checkout or on the base branch (the setup is merged).</summary>
     public static bool InRepository(string mainRoot) => RepositoryText(mainRoot) is not null;
