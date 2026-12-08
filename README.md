@@ -26,5 +26,6 @@ For a release, run it on the tagged commit: the executable reports the tag's ver
 
 ## Commands
 
-Run `sforge help`. Add `--json` for machine-readable output.
+Run `sforge help`; `sforge <command> --help` (or `-h`, or `sforge help <command>`) shows one command and never
+runs it. Add `--json` for machine-readable output.
 Exit codes: `0` ok, `1` error, `3` needs the developer's confirmation, `64` usage error.
