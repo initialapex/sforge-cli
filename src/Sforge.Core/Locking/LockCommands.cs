@@ -70,9 +70,22 @@ public static class LockCommands
         var items = LockService.BaselineItems(git, baseline, testPaths);
         var violations = LockService.Compare(items, LockService.Snapshot(git, source, baseline.CaseIds, testPaths), allowed);
         return violations.Count == 0
-            ? Outcome.Ok($"{items.Count} locked items unchanged since {baseline.TargetSha[..7]}.",
+            ? Outcome.Ok(UnchangedMessage(items.Count, baseline),
                 new { locked = items.Count, target = baseline.TargetSha, unlocks = baseline.Unlocks.Count })
             : Outcome.Error(LockService.Describe(violations, baseline), new { violations, target = baseline.TargetSha });
+    }
+
+    /// <summary>The message of a passing check; it names the changes agreed with Sforge-Unlock since the target.</summary>
+    private static string UnchangedMessage(int count, LockBaseline baseline)
+    {
+        var message = $"{count} locked items unchanged since {baseline.TargetSha[..7]}";
+        if (baseline.Unlocks.Count == 0)
+        {
+            return message + ".";
+        }
+
+        var names = baseline.Unlocks.Select(u => u.Name).Distinct(StringComparer.Ordinal).ToList();
+        return $"{message}, counting {names.Count} agreed change(s) (Sforge-Unlock): {string.Join(", ", names)}.";
     }
 
     public static Outcome List(string directory, string? baseOption)

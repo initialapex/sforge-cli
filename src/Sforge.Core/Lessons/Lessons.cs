@@ -270,13 +270,21 @@ public static partial class LessonCommands
         }
     }
 
-    /// <summary>The <c>Sforge-Unlock</c> trailers of a commit the lock check accepted (T6-5); never fails the hook.</summary>
+    /// <summary>
+    /// The <c>Sforge-Unlock</c> trailers of a commit the lock check accepted (T6-5), as one event: one agreement,
+    /// however many items it unlocks. Never fails the hook.
+    /// </summary>
     public static void RecordUnlocks(string directory, string message, DateTimeOffset now, string? root = null)
     {
-        foreach (var (item, reason) in Locking.LockService.UnlocksWithReasons(message))
+        var unlocks = Locking.LockService.UnlocksWithReasons(message).ToList();
+        if (unlocks.Count == 0)
         {
-            RecordQuietly(directory, root, "unlock", "locked-test-changed", reason, item, now);
+            return;
         }
+
+        var items = string.Join(", ", unlocks.Select(u => u.Item));
+        var reasons = string.Join("; ", unlocks.Select(u => u.Reason).Distinct(StringComparer.Ordinal));
+        RecordQuietly(directory, root, "unlock", "locked-test-changed", reasons, items, now);
     }
 
     private static void RecordQuietly(string directory, string? root, string source, string kind, string what, string where,
