@@ -24,7 +24,7 @@ public static partial class ReleaseService
     [GeneratedRegex("\"version\"\\s*:\\s*\"[^\"]*\"")]
     private static partial Regex JsonVersion();
 
-    public static Outcome Start(string directory, string? version, DateTimeOffset now, string? scriptsFolder = null, string? packageScripts = null)
+    public static Outcome Start(string directory, string? version, DateTimeOffset now, string? scriptsFolder = null, string? packageScripts = null, PullRequestLookup? pullRequests = null)
     {
         var location = RepoLocation.Find(directory);
         if (location is null)

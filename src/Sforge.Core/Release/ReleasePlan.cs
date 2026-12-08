@@ -13,6 +13,15 @@ public sealed record ReleaseRecommendation(string? LastTag, string Recommended, 
 /// <summary>One change merged since the last release.</summary>
 public sealed record ReleaseEntry(string Type, string Title, bool Breaking, string Commit);
 
+/// <summary>A merged pull request: its number and its title as the platform shows it.</summary>
+public sealed record MergedPullRequest(int Number, string Title);
+
+/// <summary>
+/// The merged pull requests of the repository at <paramref name="repositoryRoot"/>, keyed by the full merge commit sha,
+/// or null when the platform cannot be asked (offline, not signed in, not GitHub).
+/// </summary>
+public delegate IReadOnlyDictionary<string, MergedPullRequest>? PullRequestLookup(string repositoryRoot);
+
 /// <summary>
 /// <c>sforge release plan</c> (W-12, W-12a): recommends the next version from what was merged into the base
 /// branch since the newest release tag, and drafts the CHANGELOG section. It changes nothing.
@@ -36,7 +45,7 @@ public static partial class ReleasePlan
         ("Other changes", ["refactor", "docs", "chore"]),
     ];
 
-    public static Outcome Run(string directory, string? preRelease, DateOnly today)
+    public static Outcome Run(string directory, string? preRelease, DateOnly today, PullRequestLookup? pullRequests = null)
     {
         if (preRelease is not null && preRelease is not ("alpha" or "beta" or "rc"))
         {

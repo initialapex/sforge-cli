@@ -29,6 +29,118 @@ public sealed class ReleasePlanTests : IDisposable
 
     private Outcome Plan(string? pre = null) => ReleasePlan.Run(_repo.Root, pre, Today);
 
+    /// <summary>A lookup that is not available: offline, not signed in, or not on GitHub.</summary>
+    private static IReadOnlyDictionary<string, MergedPullRequest>? NoLookup(string root) => null;
+
+    /// <summary>Commits on a new branch from develop, one file per commit; leaves develop checked out.</summary>
+    private void Branch(string branch, string from, params string[] commits)
+    {
+        _repo.Git.Run("checkout", "-q", "-b", branch, from);
+        for (var i = 0; i < commits.Length; i++)
+        {
+            _repo.Commit(_repo.Git, $"{branch.Replace('/', '-')}-{i}.txt", "x", commits[i]);
+        }
+
+        _repo.Git.Run("checkout", "-q", "develop");
+    }
+
+    /// <summary>Merges into develop with GitHub's merge commit subject; returns the merge commit sha.</summary>
+    private string MergePullRequest(int number, string branch, string? body, params string[] commits)
+    {
+        Branch(branch, "develop", commits);
+        var message = $"Merge pull request #{number} from o/{branch}" + (body is null ? string.Empty : $"\n\n{body}");
+        _repo.Git.Run("merge", "-q", "--no-ff", "-m", message, branch);
+        return _repo.Git.Run("rev-parse", "HEAD").Output.Trim();
+    }
+
+    /// <summary>Merges into develop the way a plain git merge does: only the subject.</summary>
+    private string MergeLocal(string branch, params string[] commits)
+    {
+        Branch(branch, "develop", commits);
+        _repo.Git.Run("merge", "-q", "--no-ff", "-m", $"Merge branch '{branch}' into develop", branch);
+        return _repo.Git.Run("rev-parse", "HEAD").Output.Trim();
+    }
+
+    /// <summary>#7 has no body and its title comes from the lookup; #6 carries its title in the body.</summary>
+    private PullRequestLookup TwoPullRequests()
+    {
+        var help = MergePullRequest(7, "fix/help", null, "fix: work on help");
+        MergePullRequest(6, "feat/pack", "feat(release): package checks", "feat: work on packages");
+        return _ => new Dictionary<string, MergedPullRequest> { [help] = new(7, "fix(cli): help never runs a command") };
+    }
+
+    [Fact]
+    [Trait("AC", "release.changelog-pr-title")]
+    public void Plan_TakesThePullRequestTitle_FromTheBodyOrTheLookup_WithItsNumber()
+    {
+        var lookup = TwoPullRequests();
+
+        var plan = ReleasePlan.Run(_repo.Root, null, Today, lookup).Message;
+
+        Assert.Contains("### Features\n\n- package checks (#6)\n", plan, StringComparison.Ordinal);
+        Assert.Contains("### Fixes\n\n- help never runs a command (#7)\n", plan, StringComparison.Ordinal);
+        Assert.DoesNotContain("Merge pull request", plan, StringComparison.Ordinal);
+        Assert.DoesNotContain("work on", plan, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("AC", "release.changelog-pr-title")]
+    public void Start_WritesThePullRequestTitlesIntoTheChangelog()
+    {
+        var lookup = TwoPullRequests();
+        _repo.Git.Run("checkout", "-q", "main");
+
+        var outcome = ReleaseService.Start(_repo.Root, "1.3.0", new DateTimeOffset(2026, 12, 6, 0, 0, 0, TimeSpan.Zero), pullRequests: lookup);
+
+        Assert.True(outcome.ExitCode == ExitCodes.Ok, outcome.Message);
+        var changelog = File.ReadAllText(Path.Combine(_repo.Root, ".claude", "worktrees", "20261206-release-v1-3-0", "CHANGELOG.md"));
+        Assert.Contains("- package checks (#6)\n", changelog, StringComparison.Ordinal);
+        Assert.Contains("- help never runs a command (#7)\n", changelog, StringComparison.Ordinal);
+        Assert.DoesNotContain("Merge pull request", changelog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("AC", "release.changelog-branch-commits")]
+    public void WithoutAPullRequestTitle_TheBranchCommitsGiveTheLines()
+    {
+        MergePullRequest(7, "fix/help", null, "fix(cli): help never runs a command", "docs: mention help in the README", "test: lock the tests");
+        MergeLocal("fix/crash", "fix: no crash on start");
+
+        var plan = ReleasePlan.Run(_repo.Root, null, Today, NoLookup).Message;
+
+        Assert.Contains("### Fixes\n\n- help never runs a command (#7)\n- no crash on start\n", plan, StringComparison.Ordinal);
+        Assert.Contains("### Other changes\n\n- mention help in the README (#7)\n", plan, StringComparison.Ordinal);
+        Assert.DoesNotContain("lock the tests", plan, StringComparison.Ordinal);
+        Assert.DoesNotContain("Merge ", plan, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("AC", "release.changelog-untyped-merges")]
+    public void GitFlowNamesCount_AndOtherMergesAreListedAsLeftOut()
+    {
+        MergeLocal("feature/export", "feat: CSV export");
+        MergeLocal("bugfix/crash", "fix: no crash");
+        var spike = MergeLocal("spike/idea", "feat: idea");
+        MergeLocal("release/v1.2.3", "chore(release): v1.2.3");
+        Branch("hot-on-main", "main", "fix: hot on main");
+        _repo.Git.Run("checkout", "-q", "main");
+        _repo.Git.Run("merge", "-q", "--ff-only", "hot-on-main");
+        _repo.Git.Run("checkout", "-q", "develop");
+        _repo.Git.Run("merge", "-q", "--no-ff", "-m", "Merge branch 'main' into develop", "main");
+
+        var plan = ReleasePlan.Run(_repo.Root, null, Today, NoLookup).Message;
+
+        Assert.Contains("### Features\n\n- CSV export\n", plan, StringComparison.Ordinal);
+        Assert.Contains("### Fixes\n\n- no crash\n", plan, StringComparison.Ordinal);
+        Assert.DoesNotContain("- idea", plan, StringComparison.Ordinal);
+        Assert.DoesNotContain("- v1.2.3", plan, StringComparison.Ordinal);
+        Assert.DoesNotContain("hot on main", plan, StringComparison.Ordinal);
+        Assert.Contains("left out", plan, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains($"- {spike[..7]} Merge branch 'spike/idea' into develop", plan, StringComparison.Ordinal);
+        Assert.DoesNotContain("release/v1.2.3", plan, StringComparison.Ordinal);
+        Assert.DoesNotContain("Merge branch 'main'", plan, StringComparison.Ordinal);
+    }
+
     [Fact]
     [Trait("AC", "release.plan-prerelease-format")]
     public void PreRelease_UsesTheSsBuildForm()

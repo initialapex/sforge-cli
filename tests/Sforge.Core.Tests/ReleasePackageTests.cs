@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using Sforge.Cli;
 using Sforge.Core.Git;
 using Sforge.Core.Release;
+using Sforge.Core.Versioning;
 
 namespace Sforge.Core.Tests;
 
@@ -21,6 +22,13 @@ public sealed class ReleasePackageTests : IDisposable
         "Package: $zip"
 
         """;
+
+    // The project's package script: the script with its package.psd1 beside it.
+    private static readonly (string File, string Content)[] PackageScript =
+        [("tools/New-ReleasePackage.ps1", FakeScript), ("tools/package.psd1", "@{ Name = 'App' }\n")];
+
+    // A packageCommand target: writes dist\Other-v<version>.zip and prints its Package line.
+    private const string PackCmd = "@echo off\r\nmkdir dist 2>nul\r\necho cmd %SFORGE_VERSION%> dist\\Other-v%SFORGE_VERSION%.zip\r\necho Package: %CD%\\dist\\Other-v%SFORGE_VERSION%.zip\r\n";
 
     private readonly TempRepo _repo = new();
 
@@ -70,7 +78,7 @@ public sealed class ReleasePackageTests : IDisposable
     [Trait("AC", "release.package-command")]
     public void TheTrackedScript_RunsWithTheReleaseVersion_AndEachZipGetsItsSha256()
     {
-        StartRelease(("tools/New-ReleasePackage.ps1", FakeScript));
+        StartRelease(PackageScript);
 
         var (code, data, message) = PackageJson(Worktree);
 
@@ -89,7 +97,7 @@ public sealed class ReleasePackageTests : IDisposable
     {
         const string Pack = "@echo off\r\nmkdir dist 2>nul\r\necho cmd %SFORGE_VERSION%> dist\\Other-v%SFORGE_VERSION%.zip\r\necho Package: %CD%\\dist\\Other-v%SFORGE_VERSION%.zip\r\n";
         _repo.Commit(_repo.Git, ".sforge.json", Settings("\"packageCommand\": \"tools\\\\pack.cmd\""), "chore: package command");
-        StartRelease(("tools/pack.cmd", Pack), ("tools/New-ReleasePackage.ps1", FakeScript));
+        StartRelease([("tools/pack.cmd", Pack), .. PackageScript]);
 
         var (code, data, message) = PackageJson(Worktree);
 
@@ -103,7 +111,7 @@ public sealed class ReleasePackageTests : IDisposable
     [Trait("AC", "release.package-command")]
     public void UncommittedChanges_StopItBeforeAnythingRuns()
     {
-        StartRelease(("tools/New-ReleasePackage.ps1", FakeScript));
+        StartRelease(PackageScript);
         File.AppendAllText(Path.Combine(Worktree, "export.txt"), "changed\n");
 
         var (code, _, message) = PackageJson(Worktree);
@@ -147,6 +155,7 @@ public sealed class ReleasePackageTests : IDisposable
     public void OutsideARelease_TheTagOnHeadOrTheOptionGivesTheVersion()
     {
         Directory.CreateDirectory(Path.Combine(_repo.Root, "tools"));
+        _repo.Commit(_repo.Git, "tools/package.psd1", PackageScript[1].Content, "chore: package configuration");
         _repo.Commit(_repo.Git, "tools/New-ReleasePackage.ps1", FakeScript, "chore: package script");
 
         var (untagged, _, refusal) = PackageJson(_repo.Root);
@@ -168,7 +177,7 @@ public sealed class ReleasePackageTests : IDisposable
     [Trait("AC", "release.finish-lists-packages")]
     public void Finish_ListsThePackagesOfTheReleaseCommit()
     {
-        StartRelease(("tools/New-ReleasePackage.ps1", FakeScript));
+        StartRelease(PackageScript);
         Assert.Equal(0, PackageJson(Worktree).Code);
         var sha = Sha256(Path.Combine(Worktree, "dist", "App-v1.1.0.zip"));
 
@@ -182,7 +191,7 @@ public sealed class ReleasePackageTests : IDisposable
     [Trait("AC", "release.finish-lists-packages")]
     public void Finish_RefusesPackagesOfAnotherCommit()
     {
-        StartRelease(("tools/New-ReleasePackage.ps1", FakeScript));
+        StartRelease(PackageScript);
         Assert.Equal(0, PackageJson(Worktree).Code);
         var release = new GitRunner(Worktree);
         _repo.Commit(release, "fix.txt", "fix\n", "fix: block the release");
@@ -191,6 +200,67 @@ public sealed class ReleasePackageTests : IDisposable
 
         Assert.Equal(ExitCodes.Error, plan.ExitCode);
         Assert.Contains("another commit", plan.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("AC", "release.package-worktree-config")]
+    public void ThePackageCommandOfTheReleaseBranch_RunsInItsWorktree()
+    {
+        // develop has no packageCommand; only the release branch commits one.
+        var settings = Settings("\"packageCommand\": \"tools\\\\pack.cmd\"");
+        StartRelease();
+        var release = new GitRunner(Worktree);
+        Directory.CreateDirectory(Path.Combine(Worktree, "tools"));
+        File.WriteAllText(Path.Combine(Worktree, "tools", "pack.cmd"), PackCmd);
+        release.Run("add", "tools/pack.cmd");
+        _repo.Commit(release, ".sforge.json", settings, "chore: package command");
+
+        var (code, data, message) = PackageJson(Worktree);
+
+        Assert.True(code == 0, message);
+        var package = Assert.Single(data!["packages"]!.AsArray())!;
+        Assert.EndsWith("Other-v1.1.0.zip", package["path"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("AC", "release.package-worktree-config")]
+    public void ATaskWorktree_ReadsItsOwnSettings()
+    {
+        var settings = Settings("\"versionFiles\": [\"app.json\"]");
+        var worktree = Path.Combine(_repo.Root, ".claude", "worktrees", "20261208-version-files");
+        _repo.Git.Run("worktree", "add", "-q", "-b", "chore/version-files", worktree, "develop");
+        _repo.Commit(new GitRunner(worktree), ".sforge.json", settings, "chore: version files");
+
+        Assert.Contains("Version source: files", VersionCheck.Run(worktree, null).Message, StringComparison.Ordinal);
+        Assert.Contains("Version source: none", VersionCheck.Run(_repo.Root, null).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("AC", "release.package-template-skipped")]
+    public void AScriptWithoutPackagePsd1_IsATemplate_AndDoesNotRun()
+    {
+        StartRelease(("skills/release-package/scripts/New-ReleasePackage.ps1", FakeScript));
+
+        var (code, data, message) = PackageJson(Worktree);
+
+        Assert.True(code == 0, message);
+        Assert.Contains("no package", message, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(data!["packages"]!.AsArray());
+        Assert.False(Directory.Exists(Path.Combine(Worktree, "skills", "release-package", "dist")));
+    }
+
+    [Fact]
+    [Trait("AC", "release.package-template-skipped")]
+    public void BesideATemplate_TheCopyWithItsPsd1_Runs()
+    {
+        StartRelease([("skills/release-package/scripts/New-ReleasePackage.ps1", FakeScript), .. PackageScript]);
+
+        var (code, data, message) = PackageJson(Worktree);
+
+        Assert.True(code == 0, message);
+        var package = Assert.Single(data!["packages"]!.AsArray())!;
+        Assert.EndsWith(Path.Combine("dist", "App-v1.1.0.zip"), package["path"]!.GetValue<string>(), StringComparison.OrdinalIgnoreCase);
+        Assert.False(Directory.Exists(Path.Combine(Worktree, "skills", "release-package", "dist")));
     }
 
     [Fact]
