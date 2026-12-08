@@ -89,6 +89,9 @@ public static class ClaudeHooks
         return output.ToJsonString(new JsonSerializerOptions { WriteIndented = false });
     }
 
+    /// <summary>Notification types that wait for the developer (Claude Code 2.1.337 also sends idle_prompt).</summary>
+    public static readonly IReadOnlyList<string> WaitingNotifications = ["permission_prompt", "elicitation_dialog"];
+
     /// <summary>
     /// The <c>state</c> hook: writes the state of the hook's session (<c>session_id</c>) in the workshop that contains
     /// its <c>cwd</c>; idle counts a finished turn. Does nothing outside a workshop (session-state).
@@ -114,6 +117,14 @@ public static class ClaudeHooks
             var input = JsonNode.Parse(inputJson);
             var workshop = FindWorkshop(input?["cwd"]?.GetValue<string>() ?? Environment.CurrentDirectory);
             if (workshop is null)
+            {
+                return;
+            }
+
+            // Only a question to the developer makes a session wait; an idle reminder after its turn does not.
+            if (state == AgentState.Waiting
+                && input?["notification_type"]?.GetValue<string>() is { } type
+                && !WaitingNotifications.Contains(type))
             {
                 return;
             }

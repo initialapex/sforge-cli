@@ -227,7 +227,7 @@ public class MeetRunTests
 
             if (spec.Arguments.Contains("--bg"))
             {
-                var role = spec.Environment.TryGetValue("SFORGE_ROLE", out var r) ? r : "lead";
+                var role = RoleOf(spec);
                 var id = spec.Arguments.Contains("--resume")
                     ? spec.Arguments[spec.Arguments.ToList().IndexOf("--resume") + 1]
                     : "a1b2c3d4-0000-4000-8000-" + role.GetHashCode().ToString("x8").PadLeft(12, '0');
@@ -246,6 +246,22 @@ public class MeetRunTests
             }
 
             return new ProcessResult(0, []);
+        }
+
+        /// <summary>The role a background session gets: from its settings file, as Claude Code applies it.</summary>
+        private string RoleOf(ProcessSpec spec)
+        {
+            var args = spec.Arguments.ToList();
+            if (args.Contains("--resume"))
+            {
+                var id = args[args.IndexOf("--resume") + 1];
+                var saved = Path.Combine(worktree, ".sforge", "sessions", id + ".json");
+                return JsonNode.Parse(File.ReadAllText(saved))!["role"]!.GetValue<string>();
+            }
+
+            return args.Contains("--settings")
+                ? JsonNode.Parse(File.ReadAllText(args[args.IndexOf("--settings") + 1]))!["env"]?["SFORGE_ROLE"]?.GetValue<string>() ?? "lead"
+                : "lead";
         }
     }
 
@@ -276,8 +292,10 @@ public class MeetRunTests
         Assert.Equal("sonnet", args[args.IndexOf("--model") + 1]);
         Assert.DoesNotContain("--disallowedTools", args);
         Assert.Equal(MeetRunner.WakeSentence(thread), args[^1]);
-        Assert.Equal("ui-ux", start.Environment["SFORGE_ROLE"]);
-        Assert.Equal(thread, start.Environment["SFORGE_THREAD"]);
+        Assert.False(start.Environment.ContainsKey("SFORGE_ROLE"));
+        var settings = args[args.IndexOf("--settings") + 1];
+        Assert.Equal(Path.Combine(w.Worktree, ".sforge", "roles", "ui-ux.settings.json"), settings);
+        Assert.Equal("ui-ux", JsonNode.Parse(File.ReadAllText(settings))!["env"]!["SFORGE_ROLE"]!.GetValue<string>());
         Assert.Equal(w.Worktree, start.WorkingDirectory);
         Assert.False(string.IsNullOrEmpty(first.SessionId));
 

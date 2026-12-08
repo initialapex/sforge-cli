@@ -39,6 +39,10 @@ public sealed class ProcessRunner : IProcessRunner
             info.ArgumentList.Add(argument);
         }
 
+        // The role variables come only from the spec: a background launch may start Claude Code's shared daemon,
+        // and every later background session inherits the daemon's environment.
+        info.Environment.Remove(Participants.RoleVariable);
+        info.Environment.Remove(Participants.ThreadVariable);
         foreach (var (name, value) in spec.Environment)
         {
             info.Environment[name] = value;
@@ -230,7 +234,11 @@ public sealed class BackgroundBackend(IProcessRunner runner, Func<DateTimeOffset
         }
 
         var before = SessionStates.LoadAll(workshop).Select(s => s.SessionId).ToHashSet(StringComparer.Ordinal);
-        var arguments = new List<string> { "--bg", "--name", $"{turn.WorkshopId}-{turn.Role.Name}", "--agent", turn.Role.Agent };
+        var arguments = new List<string>
+        {
+            "--bg", "--name", $"{turn.WorkshopId}-{turn.Role.Name}", "--agent", turn.Role.Agent,
+            "--settings", WriteSettings(turn),
+        };
         if (turn.Role.Model is not null)
         {
             arguments.AddRange(["--model", turn.Role.Model]);
@@ -301,8 +309,24 @@ public sealed class BackgroundBackend(IProcessRunner runner, Func<DateTimeOffset
         }
     }
 
+    /// <summary>
+    /// The role's settings file, <c>.sforge/roles/&lt;role&gt;.settings.json</c>: its <c>env</c> gives the session its
+    /// role. Background sessions run under one shared daemon whose environment they inherit, so the launcher's
+    /// environment cannot carry the role; a bare <c>--resume</c> keeps the saved <c>--settings</c>.
+    /// </summary>
+    private static string WriteSettings(RoleTurn turn)
+    {
+        var folder = Path.Combine(turn.Worktree, Workshop.LocalFolderName, "roles");
+        Directory.CreateDirectory(folder);
+        var path = Path.Combine(folder, turn.Role.Name + ".settings.json");
+        var settings = new JsonObject { ["env"] = new JsonObject { [Participants.RoleVariable] = turn.Role.Name } };
+        File.WriteAllText(path, settings.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
+        return path;
+    }
+
+    /// <summary>A claude command line of the background backend: no role variables (see <see cref="WriteSettings"/>).</summary>
     private static ProcessSpec Spec(RoleTurn turn, IReadOnlyList<string> arguments) =>
-        new("claude", arguments, RoleEnvironment.Of(turn), turn.Worktree);
+        new("claude", arguments, new Dictionary<string, string>(), turn.Worktree);
 
     internal static string Describe(ProcessResult result) =>
         $"exit code {result.ExitCode}" + (result.Output.Count > 0 ? ": " + string.Join(" ", result.Output.TakeLast(5)) : string.Empty);
