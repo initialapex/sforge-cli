@@ -105,7 +105,6 @@ public static partial class ReleaseService
             .Replace("type: chore", "type: release")
             .Replace("phase: spec", "phase: verify")
             .Replace("## Goal\n\n", $"## Goal\n\nRelease v{version}: verify every case of the feature map, fix only what blocks the release, then finish.\n"));
-        StateFile.Write(workshop.StatePath, AgentState.Idle, now);
 
         // Warn, never block: the version source and the copied generator scripts.
         var versioning = Sforge.Core.Versioning.VersionCheck.Inspect(worktree, config, scriptsFolder ?? Sforge.Core.Versioning.VersionCheck.DefaultScriptsFolder(),

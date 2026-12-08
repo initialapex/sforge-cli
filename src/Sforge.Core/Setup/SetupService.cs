@@ -203,7 +203,6 @@ public static class SetupService
             .Replace("phase: spec", "phase: pr")
             .Replace("## Goal\n\n", "## Goal\n\nAdd the sforge settings (.sforge.json) and the .gitignore entries for task worktrees and workshop files, through a merge request.\n");
         File.WriteAllText(workshop.ReqPath, req);
-        StateFile.Write(workshop.StatePath, AgentState.Idle, now);
 
         error = null;
         return worktree;

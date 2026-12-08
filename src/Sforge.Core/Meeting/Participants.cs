@@ -19,5 +19,17 @@ public static class Participants
     /// The caller: the role named by <c>SFORGE_ROLE</c>; else the lead inside Claude Code (<c>CLAUDECODE=1</c>);
     /// else the developer in their own shell.
     /// </summary>
-    public static string Caller(Func<string, string?> env) => throw new NotImplementedException();
+    public static string Caller(Func<string, string?> env)
+    {
+        var role = env(RoleVariable);
+        if (!string.IsNullOrWhiteSpace(role))
+        {
+            return role.Trim();
+        }
+
+        return env(ClaudeCodeVariable) == "1" ? Lead : Developer;
+    }
+
+    /// <summary>The process environment, for the CLI; tests pass their own lookup.</summary>
+    public static string? Process(string name) => Environment.GetEnvironmentVariable(name);
 }

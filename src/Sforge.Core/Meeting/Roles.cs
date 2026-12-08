@@ -1,4 +1,5 @@
 using Sforge.Core.Config;
+using Sforge.Core.Repo;
 
 namespace Sforge.Core.Meeting;
 
@@ -16,7 +17,10 @@ public enum RoleAccess
 }
 
 /// <summary>A role after the built-in roles and the project's definitions are merged.</summary>
-public sealed record RoleDefinition(string Name, string Agent, RoleAccess Access, string? Model, IReadOnlyList<string> Phases);
+public sealed record RoleDefinition(string Name, string Agent, RoleAccess Access, string? Model, IReadOnlyList<string> Phases)
+{
+    public string AccessKey => Access.ToString().ToLowerInvariant();
+}
 
 /// <summary>One entry of <c>roles.definitions</c> in <c>.sforge.json</c>; every field is optional.</summary>
 public sealed class RoleDefinitionSettings
@@ -53,12 +57,83 @@ public static class RoleCatalog
     ];
 
     /// <summary>The roles in effect, or the problems of the settings (each names the role and the field).</summary>
-    public static (IReadOnlyList<RoleDefinition> Roles, IReadOnlyList<string> Problems) Resolve(SforgeConfig config) =>
-        throw new NotImplementedException();
+    public static (IReadOnlyList<RoleDefinition> Roles, IReadOnlyList<string> Problems) Resolve(SforgeConfig config)
+    {
+        var roles = BuiltIn.ToDictionary(r => r.Name, StringComparer.Ordinal);
+        var order = BuiltIn.Select(r => r.Name).ToList();
+        var problems = new List<string>();
+        var definitions = config.Roles?.Definitions ?? [];
+        foreach (var (name, settings) in definitions.OrderBy(d => d.Key, StringComparer.Ordinal))
+        {
+            if (Reserved.Contains(name))
+            {
+                problems.Add($"roles.definitions.{name}: '{name}' is reserved for a participant and cannot be a role.");
+                continue;
+            }
+
+            var access = RoleAccess.Read;
+            if (settings.Access is not null && !Enum.TryParse(settings.Access, ignoreCase: true, out access))
+            {
+                problems.Add($"roles.definitions.{name}.access: '{settings.Access}' is not read, scratch, or code.");
+                continue;
+            }
+
+            if (roles.TryGetValue(name, out var builtIn))
+            {
+                roles[name] = new RoleDefinition(
+                    name,
+                    settings.Agent ?? builtIn.Agent,
+                    settings.Access is null ? builtIn.Access : access,
+                    settings.Model ?? builtIn.Model,
+                    settings.Phases ?? builtIn.Phases);
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(settings.Agent))
+            {
+                problems.Add($"roles.definitions.{name}.agent: a project role needs the agent it runs as (.claude/agents/<name>.md).");
+                continue;
+            }
+
+            roles[name] = new RoleDefinition(name, settings.Agent, access, settings.Model, settings.Phases ?? []);
+            order.Add(name);
+        }
+
+        return (order.Select(n => roles[n]).ToList(), problems);
+    }
+
+    /// <summary>The roles where a command runs, or an error outcome.</summary>
+    internal static (IReadOnlyList<RoleDefinition>? Roles, Outcome? Error) Load(SforgeConfig config)
+    {
+        var (roles, problems) = Resolve(config);
+        return problems.Count > 0
+            ? (null, Outcome.Error("The roles in .sforge.json have problems:\n  " + string.Join("\n  ", problems), new { problems }))
+            : (roles, null);
+    }
 }
 
 /// <summary><c>sforge role list</c>.</summary>
 public static class RoleCommands
 {
-    public static Outcome List(string cwd) => throw new NotImplementedException();
+    public static Outcome List(string cwd)
+    {
+        var location = RepoLocation.Find(cwd);
+        if (location is null)
+        {
+            return Outcome.Error($"{cwd} is not inside a git repository.");
+        }
+
+        var (roles, error) = RoleCatalog.Load(SforgeConfig.Locate(location));
+        if (error is not null)
+        {
+            return error;
+        }
+
+        var lines = roles!.Select(r =>
+            $"{r.Name,-14} {r.Agent,-22} {r.AccessKey,-8} {r.Model ?? "(default)",-10} {(r.Phases.Count == 0 ? "-" : string.Join(",", r.Phases))}");
+        return Outcome.Ok(string.Join("\n", lines), new
+        {
+            roles = roles!.Select(r => new { name = r.Name, agent = r.Agent, access = r.AccessKey, model = r.Model, phases = r.Phases }),
+        });
+    }
 }

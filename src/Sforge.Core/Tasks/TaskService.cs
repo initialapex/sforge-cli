@@ -100,7 +100,6 @@ public static partial class TaskService
         File.WriteAllText(Path.Combine(workshop.LocalFolder, ".gitignore"), "*\n");
         var title = string.IsNullOrWhiteSpace(options.Title) ? options.Name : options.Title.Trim();
         File.WriteAllText(workshop.ReqPath, ReqFile.CreateSkeleton(id, type, title, branch, baseRef, options.Now));
-        StateFile.Write(workshop.StatePath, AgentState.Idle, options.Now);
 
         // The playbook goes into Progress verbatim (T3-e); without the plugin folder, the skill runs progress init later.
         var progress = options.PluginRoot is null ? null : WorkshopCommands.InitProgress(workshop, options.PluginRoot);
@@ -160,7 +159,7 @@ public static partial class TaskService
                 if (inRoot && workshop.IsWorkshop)
                 {
                     var req = ReqFile.Load(workshop.ReqPath);
-                    var state = StateFile.TryLoad(workshop.StatePath);
+                    var sessions = SessionStates.LoadAll(workshop);
                     result.Add(new WorkshopInfo(
                         req.Id ?? Path.GetFileName(path),
                         req.Title ?? string.Empty,
@@ -168,8 +167,8 @@ public static partial class TaskService
                         req.Phase ?? string.Empty,
                         branch ?? req.Branch ?? string.Empty,
                         path,
-                        state?.State ?? "idle",
-                        state?.UpdatedAt));
+                        SessionStates.Aggregate(sessions),
+                        sessions.Count == 0 ? null : sessions.Max(s => s.UpdatedAt)));
                 }
 
                 path = null;

@@ -89,16 +89,38 @@ public static class ClaudeHooks
         return output.ToJsonString(new JsonSerializerOptions { WriteIndented = false });
     }
 
-    /// <summary>Writes the agent state of the workshop that contains <paramref name="cwd"/>; does nothing elsewhere.</summary>
-    public static void SetState(string? cwd, AgentState state, DateTimeOffset now)
+    /// <summary>
+    /// The <c>state</c> hook: writes the state of the hook's session (<c>session_id</c>) in the workshop that contains
+    /// its <c>cwd</c>; idle counts a finished turn. Does nothing outside a workshop (session-state).
+    /// </summary>
+    public static void RecordState(string inputJson, AgentState state, Func<string, string?> env, DateTimeOffset now) =>
+        Record(inputJson, state, env, now, turnEnded: state == AgentState.Idle);
+
+    /// <summary>The SessionStart hook's part of session-state: the session's file exists (idle) from its start.</summary>
+    public static void RecordSessionStart(string inputJson, Func<string, string?> env, DateTimeOffset now) =>
+        Record(inputJson, AgentState.Idle, env, now, turnEnded: false);
+
+    /// <summary><c>sforge state set</c>: the state of the calling session, by <c>CLAUDE_CODE_SESSION_ID</c>.</summary>
+    public static void SetState(string cwd, AgentState state, Func<string, string?> env, DateTimeOffset now)
+    {
+        var input = new JsonObject { ["cwd"] = cwd, ["session_id"] = env("CLAUDE_CODE_SESSION_ID") ?? "manual" };
+        Record(input.ToJsonString(), state, env, now, turnEnded: false);
+    }
+
+    private static void Record(string inputJson, AgentState state, Func<string, string?> env, DateTimeOffset now, bool turnEnded)
     {
         try
         {
-            var workshop = FindWorkshop(cwd);
-            if (workshop is not null)
+            var input = JsonNode.Parse(inputJson);
+            var workshop = FindWorkshop(input?["cwd"]?.GetValue<string>() ?? Environment.CurrentDirectory);
+            if (workshop is null)
             {
-                StateFile.Write(workshop.StatePath, state, now);
+                return;
             }
+
+            var sessionId = input?["session_id"]?.GetValue<string>();
+            var role = RoleOf(env, input?["agent_type"]?.GetValue<string>());
+            SessionStates.Write(workshop, string.IsNullOrWhiteSpace(sessionId) ? "unknown" : sessionId, role, state, now, turnEnded);
         }
         catch (Exception)
         {
@@ -106,16 +128,23 @@ public static class ClaudeHooks
         }
     }
 
-    /// <summary>
-    /// The <c>state</c> hook: writes the state of the hook's session (<c>session_id</c>) in the workshop that contains
-    /// its <c>cwd</c>; idle counts a finished turn. Does nothing outside a workshop (session-state).
-    /// </summary>
-    public static void RecordState(string inputJson, AgentState state, Func<string, string?> env, DateTimeOffset now) =>
-        throw new NotImplementedException();
+    /// <summary>The session's role: <c>SFORGE_ROLE</c>, else its agent without the plugin prefix, else the lead.</summary>
+    public static string RoleOf(Func<string, string?> env, string? agentType)
+    {
+        var role = env(Meeting.Participants.RoleVariable);
+        if (!string.IsNullOrWhiteSpace(role))
+        {
+            return role.Trim();
+        }
 
-    /// <summary>The SessionStart hook's part of session-state: the session's file exists (idle) from its start.</summary>
-    public static void RecordSessionStart(string inputJson, Func<string, string?> env, DateTimeOffset now) =>
-        throw new NotImplementedException();
+        if (string.IsNullOrWhiteSpace(agentType))
+        {
+            return Meeting.Participants.Lead;
+        }
+
+        var colon = agentType.LastIndexOf(':');
+        return colon >= 0 ? agentType[(colon + 1)..] : agentType;
+    }
 
     /// <summary>The workshop whose worktree contains <paramref name="directory"/>, or null.</summary>
     public static Workshop? FindWorkshop(string? directory)
