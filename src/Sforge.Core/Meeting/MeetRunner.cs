@@ -132,9 +132,14 @@ public static class MeetRunner
                 break;
             }
 
-            MarkDelivered(store, info.Id, roleName, messageIds, delivered);
             var result = backend.RunTurn(new RoleTurn(role, workshopId, store.Workshop.WorktreePath, info.Id,
                 WakeSentence(info.Id), options.TurnTimeout));
+
+            // A failed start may not have reached the role: its messages wait for the next run.
+            if (result.End != TurnEnd.Failed)
+            {
+                MarkDelivered(store, info.Id, roleName, messageIds, delivered);
+            }
             deliveries.Add(new Delivery(roleName, messageIds, result.SessionId, result.End.ToString().ToLowerInvariant(), result.Cost));
 
             if (result.Cost is { } cost)
@@ -193,7 +198,7 @@ public static class MeetRunner
                         $"{roleName} waits for a permission prompt in session {result.SessionId}: the developer answers it with claude attach {result.SessionId}, then run meet run again.",
                     TurnEnd.Timeout =>
                         $"{roleName} did not finish within {options.TurnTimeout.TotalMinutes:0} minutes (session {result.SessionId}).",
-                    _ => $"{roleName}'s session {result.SessionId} failed: {result.Detail}",
+                    _ => $"{roleName} failed{(result.SessionId is null ? string.Empty : $" in session {result.SessionId}")}: {result.Detail}",
                 });
             }
 
