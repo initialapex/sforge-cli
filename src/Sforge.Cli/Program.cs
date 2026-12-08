@@ -7,6 +7,7 @@ using Sforge.Core.Hooks;
 using Sforge.Core.Lessons;
 using Sforge.Core.Lint;
 using Sforge.Core.Locking;
+using Sforge.Core.Meeting;
 using Sforge.Core.Setup;
 using Sforge.Core.Tasks;
 using Sforge.Core.Verify;
@@ -158,6 +159,14 @@ public static class Program
                 return RunGuard(parsed, cwd, stdout, stderr);
             case "hook":
                 return RunHook(parsed, stdin, stdout, stderr, cwd);
+            case "thread":
+                return RunThread(parsed, stdin, cwd, stdout, stderr);
+            case "role":
+                return parsed.Positional.ElementAtOrDefault(1) == "list"
+                    ? Write(RoleCommands.List(cwd), parsed, stdout, stderr)
+                    : UsageError(stderr, "Usage: sforge role list");
+            case "meet":
+                return RunMeet(parsed, cwd, stdout, stderr);
             default:
                 return UsageError(stderr, $"Unknown command '{command}'.");
         }
@@ -166,13 +175,97 @@ public static class Program
     private static int RunState(Arguments parsed, string cwd, TextWriter stdout, TextWriter stderr)
     {
         if (parsed.Positional.Count < 3 || parsed.Positional[1] != "set"
-            || !StateFile.TryParseState(parsed.Positional[2], out var state))
+            || !SessionStates.TryParseState(parsed.Positional[2], out var state))
         {
             return UsageError(stderr, "Usage: sforge state set <idle|running|waiting>");
         }
 
-        ClaudeHooks.SetState(cwd, state, DateTimeOffset.Now);
-        return Write(Outcome.Ok($"State: {StateFile.ToKey(state)}."), parsed, stdout, stderr);
+        ClaudeHooks.SetState(cwd, state, Participants.Process, DateTimeOffset.Now);
+        return Write(Outcome.Ok($"State: {SessionStates.ToKey(state)}."), parsed, stdout, stderr);
+    }
+
+    private const string ThreadUsage =
+        "Usage: sforge thread open --topic \"<topic>\" [--slug <name>] [--with <role,role>] [--yes]\n" +
+        "       sforge thread invite <thread> <role> [--yes]\n" +
+        "       sforge thread post <thread> --to <participant,...|all> [--kind <kind>] [--reply-to <id>] [--refs <a,b>]\n" +
+        "                          [--relayed-from developer] (--body \"<text>\" | --body-file <file> | --body -)\n" +
+        "       sforge thread read <thread> [--new] | close <thread> --outcome \"<decision>\" | list";
+
+    /// <summary><c>sforge thread open | invite | post | read | close | list</c> (one-meeting-room).</summary>
+    private static int RunThread(Arguments parsed, TextReader stdin, string cwd, TextWriter stdout, TextWriter stderr)
+    {
+        var p = parsed.Positional;
+        var env = Participants.Process;
+        var now = DateTimeOffset.Now;
+        var id = p.ElementAtOrDefault(2);
+        Outcome? outcome = p.ElementAtOrDefault(1) switch
+        {
+            "open" => ThreadCommands.Open(cwd,
+                new ThreadOpenInput(parsed.Option("topic"), parsed.Option("slug"), SplitList(parsed.Option("with")), parsed.Flag("yes")),
+                env, now),
+            "invite" when id is not null && p.Count >= 4 => ThreadCommands.Invite(cwd, id, p[3], parsed.Flag("yes"), env),
+            "post" when id is not null => ThreadCommands.Post(cwd, id,
+                new PostInput(SplitList(parsed.Option("to")), parsed.Option("kind") ?? MessageKinds.Message, parsed.Option("reply-to"),
+                    SplitList(parsed.Option("refs")), parsed.Option("relayed-from"), BodyOf(parsed, stdin, cwd, p)),
+                env, now),
+            "read" when id is not null => ThreadCommands.Read(cwd, id, parsed.Flag("new"), env),
+            "close" when id is not null => ThreadCommands.Close(cwd, id, parsed.Option("outcome") ?? string.Empty, env, now),
+            "list" => ThreadCommands.List(cwd),
+            _ => null,
+        };
+        return outcome is null ? UsageError(stderr, ThreadUsage) : Write(outcome, parsed, stdout, stderr);
+    }
+
+    /// <summary>The message text: --body, --body-file, --body - (standard input), or the words after the thread id.</summary>
+    private static string BodyOf(Arguments parsed, TextReader stdin, string cwd, IReadOnlyList<string> positional)
+    {
+        if (parsed.Option("body-file") is { } file)
+        {
+            return File.ReadAllText(Path.GetFullPath(file, cwd));
+        }
+
+        return parsed.Option("body") switch
+        {
+            "-" => stdin.ReadToEnd(),
+            { } body => body,
+            null => string.Join(" ", positional.Skip(3)),
+        };
+    }
+
+    private static List<string> SplitList(string? value) =>
+        value is null ? [] : value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+
+    /// <summary><c>sforge meet run &lt;thread&gt;</c> (meet-run): deliver messages to roles until a stop point.</summary>
+    private static int RunMeet(Arguments parsed, string cwd, TextWriter stdout, TextWriter stderr)
+    {
+        var p = parsed.Positional;
+        var backendName = parsed.Option("backend") ?? BackgroundBackend.Key;
+        if (p.ElementAtOrDefault(1) != "run" || p.Count < 3 || backendName is not (BackgroundBackend.Key or HeadlessBackend.Key)
+            || !int.TryParse(parsed.Option("turn-timeout") ?? "30", out var minutes) || minutes <= 0)
+        {
+            return UsageError(stderr,
+                "Usage: sforge meet run <thread> [--backend background|headless] [--turn-timeout <minutes, 30>]\n" +
+                "                       [--max-cost <USD>] [--plugin-dir <folder>]");
+        }
+
+        decimal? maxCost = null;
+        if (parsed.Option("max-cost") is { } text)
+        {
+            if (!decimal.TryParse(text, System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var max))
+            {
+                return UsageError(stderr, "--max-cost takes US dollars, for example --max-cost 1.50");
+            }
+
+            maxCost = max;
+        }
+
+        var pluginDir = parsed.Option("plugin-dir") is { } folder ? Path.GetFullPath(folder, cwd) : null;
+        var runner = new ProcessRunner();
+        IRoleBackend backend = backendName == HeadlessBackend.Key
+            ? new HeadlessBackend(runner, SforgeExecutable ?? "sforge", pluginDir)
+            : new BackgroundBackend(runner, () => DateTimeOffset.Now, Thread.Sleep, pluginDir);
+        return Write(MeetRunner.Run(cwd, p[2], backend, new MeetOptions(TimeSpan.FromMinutes(minutes), maxCost), Participants.Process),
+            parsed, stdout, stderr);
     }
 
     /// <summary><c>sforge ui ...</c> (T4-4): drive a WPF app by AutomationId.</summary>
@@ -312,7 +405,8 @@ public static class Program
             }
             case ("claude", "pre-edit"):
             {
-                var output = LockCommands.PreEdit(stdin.ReadToEnd());
+                var input = stdin.ReadToEnd();
+                var output = RoleAccessCheck.PreEdit(input, Participants.Process) ?? LockCommands.PreEdit(input);
                 if (output is not null)
                 {
                     stdout.WriteLine(output);
@@ -332,7 +426,9 @@ public static class Program
             }
             case ("claude", "session-start"):
             {
-                var output = SessionContext.Build(ClaudeHooks.CwdOf(stdin.ReadToEnd()), SforgeExecutable);
+                var input = stdin.ReadToEnd();
+                ClaudeHooks.RecordSessionStart(input, Participants.Process, DateTimeOffset.Now);
+                var output = SessionContext.Build(ClaudeHooks.CwdOf(input), SforgeExecutable);
                 if (output is not null)
                 {
                     stdout.WriteLine(output);
@@ -343,9 +439,9 @@ public static class Program
             case ("claude", "state"):
             {
                 var input = stdin.ReadToEnd();
-                if (StateFile.TryParseState(parsed.Positional.ElementAtOrDefault(3), out var state))
+                if (SessionStates.TryParseState(parsed.Positional.ElementAtOrDefault(3), out var state))
                 {
-                    ClaudeHooks.SetState(ClaudeHooks.CwdOf(input), state, DateTimeOffset.Now);
+                    ClaudeHooks.RecordState(input, state, Participants.Process, DateTimeOffset.Now);
                 }
 
                 return ExitCodes.Ok;
@@ -469,7 +565,7 @@ public static class Program
           list                                             List unfinished workshops
           abandon <id> [--yes]                             Delete a task that will not be merged
           close <id>                                       Clean up a task that is merged
-          state set <idle|running|waiting>                 Set the agent state of this workshop
+          state set <idle|running|waiting>                 Set the agent state of this session in this workshop
           phase set <phase>                                Set the phase in the req file of this workshop
           check spec                                       Run the spec gate on this workshop's req file
           check automation-id [--base <ref>] [--all]      WPF controls need an AutomationId (changed lines only)
@@ -496,6 +592,13 @@ public static class Program
           version check [--scripts <folder>] [--package-scripts <folder>]
                                                            Toolchains, version source, copied generator and package scripts
           guard --command "<command>" [--cwd <folder>]     Check whether a command needs confirmation
+          thread open --topic "<topic>" [--slug <name>] [--with <role,...>] [--yes] | invite <thread> <role> [--yes]
+                 | post <thread> --to <participant,...|all> [--kind <kind>] [--reply-to <id>] [--refs <a,b>] --body "..."
+                 | read <thread> [--new] | close <thread> --outcome "..." | list
+                                                           The workshop's meeting room (run 'sforge thread' for options)
+          role list                                        The roles: built-in ones merged with roles.definitions
+          meet run <thread> [--backend background|headless] [--turn-timeout 30] [--max-cost <USD>] [--plugin-dir <folder>]
+                                                           Wake the roles a thread's messages name until a stop point
           progress init | show | set <step id> <done|doing|todo|na> [--note "..."]
                                                            The playbook checklist in this workshop's Progress
           hook claude pre-tool-use | claude pre-edit | claude post-edit | claude session-start | claude state <state>

@@ -1,0 +1,294 @@
+using System.Text;
+using Sforge.Core.Tasks;
+
+namespace Sforge.Core.Meeting;
+
+/// <summary>How a role's turn ended.</summary>
+public enum TurnEnd
+{
+    Done,
+    Blocked,
+    Timeout,
+    Failed,
+}
+
+/// <summary>One wake of one role: the fixed sentence, delivered by a backend.</summary>
+public sealed record RoleTurn(
+    RoleDefinition Role,
+    string WorkshopId,
+    string Worktree,
+    string ThreadId,
+    string Prompt,
+    TimeSpan Timeout);
+
+/// <summary>The end of a turn; <paramref name="Cost"/> is the turn's own cost when the backend knows it.</summary>
+public sealed record TurnResult(TurnEnd End, string? SessionId = null, decimal? Cost = null, string? Detail = null);
+
+/// <summary>Starts or wakes a role's session and waits for its turn to end (meet-run).</summary>
+public interface IRoleBackend
+{
+    TurnResult RunTurn(RoleTurn turn);
+}
+
+public sealed record MeetOptions(TimeSpan TurnTimeout, decimal? MaxCost);
+
+/// <summary>One wake of <c>meet run</c>, as its summary reports it.</summary>
+public sealed record Delivery(string Role, IReadOnlyList<string> Messages, string? SessionId, string End, decimal? Cost);
+
+/// <summary>Why <c>meet run</c> stopped.</summary>
+public static class StopReasons
+{
+    public const string Lead = "lead";
+    public const string Developer = "developer";
+    public const string DecisionRequest = "decision-request";
+    public const string Idle = "idle";
+    public const string NoProgress = "no-progress";
+    public const string MessageLimit = "message-limit";
+    public const string Blocked = "blocked";
+    public const string Timeout = "timeout";
+    public const string Failed = "failed";
+    public const string CostLimit = "cost-limit";
+}
+
+/// <summary>
+/// <c>sforge meet run</c>: calls no model; wakes the role each message names, one at a time, until a stop point.
+/// </summary>
+public static class MeetRunner
+{
+    /// <summary>Messages in a row without progress that stop the run (ROLE-16).</summary>
+    public const int NoProgressLimit = 6;
+
+    /// <summary>Messages in a thread that stop the run whatever happens (ROLE-16).</summary>
+    public const int MessageLimit = 60;
+
+    /// <summary>The sentence that wakes a role; plain text, so no quoting can break a background start.</summary>
+    public static string WakeSentence(string threadId) =>
+        $"New messages for you in thread {threadId}: run sforge thread read {threadId} --new";
+
+    /// <summary>Seconds between two looks at a background session's state file.</summary>
+    internal static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(2);
+
+    private const string DeliveredFile = "delivered.txt";
+
+    public static Outcome Run(string cwd, string threadId, IRoleBackend backend, MeetOptions options, Func<string, string?> env)
+    {
+        var (store, info, error) = ThreadCommands.OpenThread(cwd, threadId);
+        if (info is null)
+        {
+            return error!;
+        }
+
+        var caller = Participants.Caller(env);
+        if (caller is not (Participants.Lead or Participants.Developer))
+        {
+            return Outcome.Error($"Only the lead runs a thread; {caller} posts to the lead instead.");
+        }
+
+        var (roles, rolesError) = RoleCatalog.Load(store!.Config);
+        if (rolesError is not null)
+        {
+            return rolesError;
+        }
+
+        var workshopId = ReqFile.Load(store.Workshop.ReqPath).Id ?? Path.GetFileName(store.Workshop.WorktreePath);
+        var delivered = LoadDelivered(store, info.Id);
+        var before = store.Messages(info.Id);
+        var seenRefs = before.SelectMany(m => m.Refs).ToHashSet(StringComparer.Ordinal);
+        var known = before.Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
+        var posted = new List<ThreadMessage>();
+        var deliveries = new List<Delivery>();
+        var notes = new List<string>();
+        var withoutProgress = 0;
+        var runCost = 0m;
+        string? decisionRequest = null;
+        string reason;
+        var exitCode = ExitCodes.Ok;
+
+        while (true)
+        {
+            var messages = store.Messages(info.Id);
+            if (messages.Count >= MessageLimit)
+            {
+                reason = StopReasons.MessageLimit;
+                notes.Add($"The thread has {messages.Count} messages (limit {MessageLimit}): decide, split the topic, or close it.");
+                break;
+            }
+
+            var next = NextDelivery(messages, delivered);
+            if (next is null)
+            {
+                reason = StopReasons.Idle;
+                notes.Add("Nothing is left to deliver: every role has answered.");
+                break;
+            }
+
+            var (roleName, messageIds) = next.Value;
+            var role = roles!.FirstOrDefault(r => r.Name == roleName);
+            if (role is null)
+            {
+                reason = StopReasons.Failed;
+                exitCode = ExitCodes.Error;
+                notes.Add($"{roleName} is not a role any more (sforge role list); its messages stay undelivered.");
+                break;
+            }
+
+            var result = backend.RunTurn(new RoleTurn(role, workshopId, store.Workshop.WorktreePath, info.Id,
+                WakeSentence(info.Id), options.TurnTimeout));
+
+            // A failed start may not have reached the role: its messages wait for the next run.
+            if (result.End != TurnEnd.Failed)
+            {
+                MarkDelivered(store, info.Id, roleName, messageIds, delivered);
+            }
+            deliveries.Add(new Delivery(roleName, messageIds, result.SessionId, result.End.ToString().ToLowerInvariant(), result.Cost));
+
+            if (result.Cost is { } cost)
+            {
+                runCost += cost;
+                var current = store.LoadInfo(info.Id) ?? info;
+                current.Costs[roleName] = current.Costs.GetValueOrDefault(roleName) + cost;
+                store.SaveInfo(current);
+            }
+
+            var all = store.Messages(info.Id);
+            var fresh = all.Where(m => !known.Contains(m.Id)).ToList();
+            known.UnionWith(fresh.Select(m => m.Id));
+            posted.AddRange(fresh);
+
+            string? stop = null;
+            foreach (var message in fresh)
+            {
+                if (message.Kind == MessageKinds.DecisionRequest)
+                {
+                    decisionRequest = message.Id;
+                    stop = StopReasons.DecisionRequest;
+                    notes.Add($"{message.From} asks the developer to decide ({message.Id}): relay the question and post their answer.");
+                    break;
+                }
+
+                if (message.To.Contains(Participants.Developer))
+                {
+                    stop = StopReasons.Developer;
+                    notes.Add($"{message.From} wrote to the developer ({message.Id}).");
+                    break;
+                }
+
+                if (message.To.Contains(Participants.Lead))
+                {
+                    stop = StopReasons.Lead;
+                    notes.Add($"{message.From} wrote to the lead ({message.Id}).");
+                    break;
+                }
+
+                withoutProgress = IsProgress(message, seenRefs, all) ? 0 : withoutProgress + 1;
+                seenRefs.UnionWith(message.Refs);
+            }
+
+            if (stop is null && result.End != TurnEnd.Done)
+            {
+                (stop, exitCode) = result.End switch
+                {
+                    TurnEnd.Blocked => (StopReasons.Blocked, ExitCodes.Ok),
+                    TurnEnd.Timeout => (StopReasons.Timeout, ExitCodes.Ok),
+                    _ => (StopReasons.Failed, ExitCodes.Error),
+                };
+                notes.Add(result.End switch
+                {
+                    TurnEnd.Blocked =>
+                        $"{roleName} waits for a permission prompt in session {result.SessionId}: the developer answers it with claude attach {result.SessionId}, then run meet run again.",
+                    TurnEnd.Timeout =>
+                        $"{roleName} did not finish within {options.TurnTimeout.TotalMinutes:0} minutes (session {result.SessionId}).",
+                    _ => $"{roleName} failed{(result.SessionId is null ? string.Empty : $" in session {result.SessionId}")}: {result.Detail}",
+                });
+            }
+
+            if (stop is null && withoutProgress >= NoProgressLimit)
+            {
+                stop = StopReasons.NoProgress;
+                notes.Add($"{NoProgressLimit} messages in a row brought no proposal, new refs, or answer: steer the roles or decide.");
+            }
+
+            if (stop is null && options.MaxCost is { } max && runCost >= max)
+            {
+                stop = StopReasons.CostLimit;
+                notes.Add($"This run cost {runCost:0.00} USD (limit {max:0.00}).");
+            }
+
+            if (stop is not null)
+            {
+                reason = stop;
+                break;
+            }
+        }
+
+        var text = new StringBuilder($"meet run {info.Id} stopped: {reason}.");
+        foreach (var note in notes)
+        {
+            text.Append('\n').Append(note);
+        }
+
+        var woken = deliveries.Count == 0 ? "nobody" : string.Join(", ", deliveries.Select(d => d.Role));
+        text.Append("\nWoke: ").Append(woken).Append('.');
+        if (posted.Count > 0)
+        {
+            text.Append("\nNew messages:\n").Append(string.Join("\n", posted.Select(ThreadStore.Format)));
+        }
+
+        var costs = (store.LoadInfo(info.Id) ?? info).Costs;
+        return new Outcome(exitCode, text.ToString(),
+            new { thread = info.Id, stopReason = reason, deliveries, messages = posted, decisionRequest, runCost, costs });
+    }
+
+    /// <summary>
+    /// Progress (stop-conditions): a proposal, refs the thread has not seen, or an answer to a question. Messages of
+    /// the lead or the developer stop the run before they are counted. Convergence in the req file is not seen here.
+    /// </summary>
+    private static bool IsProgress(ThreadMessage message, HashSet<string> seenRefs, IReadOnlyList<ThreadMessage> thread)
+    {
+        if (message.Kind == MessageKinds.Proposal || message.Refs.Any(r => !seenRefs.Contains(r)))
+        {
+            return true;
+        }
+
+        return message.ReplyTo is { } replyTo && thread.Any(m => m.Id == replyTo && m.Kind is MessageKinds.Question or MessageKinds.DecisionRequest);
+    }
+
+    /// <summary>The role of the oldest undelivered message to a role, with every undelivered message to that role.</summary>
+    private static (string Role, List<string> MessageIds)? NextDelivery(IReadOnlyList<ThreadMessage> messages, HashSet<string> delivered)
+    {
+        string? role = null;
+        foreach (var message in messages)
+        {
+            role = message.To.FirstOrDefault(r => IsRole(r) && r != message.From && !delivered.Contains(Key(message.Id, r)));
+            if (role is not null)
+            {
+                break;
+            }
+        }
+
+        if (role is null)
+        {
+            return null;
+        }
+
+        var ids = messages.Where(m => m.To.Contains(role) && m.From != role && !delivered.Contains(Key(m.Id, role))).Select(m => m.Id).ToList();
+        return (role, ids);
+    }
+
+    private static bool IsRole(string participant) => participant is not (Participants.Lead or Participants.Developer);
+
+    private static string Key(string messageId, string role) => messageId + " " + role;
+
+    private static HashSet<string> LoadDelivered(ThreadStore store, string threadId)
+    {
+        var path = Path.Combine(store.FolderOf(threadId), DeliveredFile);
+        return File.Exists(path) ? File.ReadAllLines(path).Where(l => l.Length > 0).ToHashSet(StringComparer.Ordinal) : [];
+    }
+
+    private static void MarkDelivered(ThreadStore store, string threadId, string role, IEnumerable<string> messageIds, HashSet<string> delivered)
+    {
+        var keys = messageIds.Select(id => Key(id, role)).ToList();
+        File.AppendAllLines(Path.Combine(store.FolderOf(threadId), DeliveredFile), keys);
+        delivered.UnionWith(keys);
+    }
+}

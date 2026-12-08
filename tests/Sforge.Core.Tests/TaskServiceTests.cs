@@ -42,7 +42,7 @@ public class TaskServiceTests
         Assert.Equal("20261206-device-refresh", req.Id);
         Assert.Equal("Device list refresh", req.Title);
         Assert.Equal("develop", req.Base);
-        Assert.Equal("idle", StateFile.TryLoad(workshop.StatePath)!.State);
+        Assert.Empty(SessionStates.LoadAll(workshop));
     }
 
     [Fact]
@@ -265,10 +265,10 @@ public class TaskServiceTests
         Start(repo);
         var worktree = WorktreeOf(repo);
 
-        ClaudeHooks.SetState(Path.Combine(worktree), AgentState.Running, Now);
-        ClaudeHooks.SetState(repo.Root, AgentState.Running, Now);
+        ClaudeHooks.SetState(worktree, AgentState.Running, _ => null, Now);
+        ClaudeHooks.SetState(repo.Root, AgentState.Running, _ => null, Now);
 
-        Assert.Equal("running", StateFile.TryLoad(new Workshop(worktree).StatePath)!.State);
-        Assert.False(File.Exists(Path.Combine(repo.Root, ".sforge", "state.json")));
+        Assert.Equal("running", SessionStates.Load(new Workshop(worktree), "manual")!.State);
+        Assert.False(Directory.Exists(Path.Combine(repo.Root, ".sforge", SessionStates.FolderName)));
     }
 }
