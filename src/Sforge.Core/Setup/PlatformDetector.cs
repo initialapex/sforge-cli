@@ -57,6 +57,14 @@ public static partial class PlatformDetector
         return GlabHosts(glabStatus()).Contains(host) ? "gitlab" : "unknown";
     }
 
+    /// <summary>
+    /// Runs <c>glab auth status</c> with glab from PATH, else with the glab.exe next to sforge.exe (the offline
+    /// package bundles it there); null when neither answers. <paramref name="start"/> runs one program and returns
+    /// its output, or null when it cannot be started.
+    /// </summary>
+    public static string? RunGlabStatus(string? sforgeExecutable, Func<string, string?> start) =>
+        throw new NotImplementedException();
+
     /// <summary>Runs <c>glab auth status</c>; null when glab is not installed.</summary>
     public static string? RunGlabStatus()
     {

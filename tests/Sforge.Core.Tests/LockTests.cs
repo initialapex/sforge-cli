@@ -182,6 +182,24 @@ public sealed class LockTests : IDisposable
     }
 
     [Fact]
+    [Trait("AC", "lock.check-names-agreed-changes")]
+    public void AnAgreedUnlock_IsNamedInTheCheckMessage()
+    {
+        Target();
+        Assert.Matches(@"^\d+ locked items unchanged since [0-9a-f]{7}\.$", Check().Message);
+
+        Edit("tests/Calc.Tests/CalculatorTests.cs", "=> 5;", "=> 6;");
+        _git.Run("add", "-A");
+        _git.Run("commit", "-q", "-m", "test: correct the expected value",
+            "-m", "Sforge-Unlock: CalculatorTests.Expected; the requirement says 6");
+        var outcome = Check();
+
+        Assert.Equal(ExitCodes.Ok, outcome.ExitCode);
+        Assert.Matches(@"^\d+ locked items unchanged since [0-9a-f]{7}, counting 1 agreed change\(s\) \(Sforge-Unlock\): CalculatorTests\.Expected\.$",
+            outcome.Message);
+    }
+
+    [Fact]
     public void StagedCheck_AcceptsAnUnlockTrailerInTheNewMessage()
     {
         Target();
