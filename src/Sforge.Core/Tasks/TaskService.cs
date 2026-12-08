@@ -1,0 +1,332 @@
+using System.Text.RegularExpressions;
+using Sforge.Core.Config;
+using Sforge.Core.Git;
+using Sforge.Core.Repo;
+
+namespace Sforge.Core.Tasks;
+
+/// <summary>Options of <c>sforge start</c>.</summary>
+public sealed record StartOptions(
+    string Directory,
+    string Type,
+    string Name,
+    string? Title,
+    string? HotfixVersion,
+    DateTimeOffset Now,
+    string? PluginRoot = null);
+
+/// <summary>One workshop as reported by <c>sforge list</c>.</summary>
+public sealed record WorkshopInfo(
+    string Id,
+    string Title,
+    string Type,
+    string Phase,
+    string Branch,
+    string Path,
+    string State,
+    DateTimeOffset? StateUpdatedAt);
+
+/// <summary>Creates, lists, abandons, and closes workshops (W-02, W-07a, W-08b, W-11, T0-4b).</summary>
+public static partial class TaskService
+{
+    [GeneratedRegex(@"^\d+\.\d+\.\d+$")]
+    private static partial Regex VersionPattern();
+
+    public static Outcome Start(StartOptions options)
+    {
+        if (!TaskTypes.TryParse(options.Type, out var type))
+        {
+            return Outcome.Error($"Unknown type '{options.Type}'. Use one of: {TaskTypes.Keys}.");
+        }
+
+        var nameError = TaskId.ValidateName(options.Name);
+        if (nameError is not null)
+        {
+            return Outcome.Error($"Invalid name '{options.Name}': {nameError}");
+        }
+
+        if (type == TaskType.Hotfix && (options.HotfixVersion is null || !VersionPattern().IsMatch(options.HotfixVersion)))
+        {
+            return Outcome.Error("A hotfix needs --version X.Y.Z, the version that the hotfix releases.");
+        }
+
+        var location = RepoLocation.Find(options.Directory);
+        if (location is null)
+        {
+            return Outcome.Error($"{options.Directory} is not inside a git repository.");
+        }
+
+        var root = location.MainRoot;
+        if (!SforgeConfig.IsSetUp(root))
+        {
+            return Outcome.Error($"sforge is not set up in {root}. Run /sforge:setup first.");
+        }
+
+        var config = SforgeConfig.Locate(location);
+        var git = new GitRunner(root);
+        var id = TaskId.Create(DateOnly.FromDateTime(options.Now.Date), options.Name);
+        var branch = type == TaskType.Hotfix ? $"hotfix/v{options.HotfixVersion}" : $"{type.ToKey()}/{options.Name}";
+
+        if (git.HasRemote(config.Remote))
+        {
+            // Best effort: an offline machine still starts from what it has.
+            git.TryRun("fetch", "--quiet", config.Remote);
+        }
+
+        // W-11: a branch with the same name blocks the start.
+        if (git.BranchExists(branch) || git.RemoteBranchExists(config.Remote, branch))
+        {
+            return Outcome.Error($"The branch '{branch}' already exists. Choose another name, or continue that task.");
+        }
+
+        var worktreePath = Path.Combine(root, config.WorktreeRoot.Replace('/', Path.DirectorySeparatorChar), id.Value);
+        if (Directory.Exists(worktreePath))
+        {
+            return Outcome.Error($"The folder {worktreePath} already exists.");
+        }
+
+        var (baseRef, baseError) = type == TaskType.Hotfix ? LatestReleaseTag(git, config) : ResolveBase(git, config);
+        if (baseRef is null)
+        {
+            return Outcome.Error(baseError!);
+        }
+
+        git.Run("worktree", "add", "--no-track", "-b", branch, worktreePath, baseRef);
+
+        var workshop = new Workshop(worktreePath);
+        Directory.CreateDirectory(workshop.LocalFolder);
+
+        // The folder ignores itself, so it stays out of git even before .gitignore is committed (T3-b).
+        File.WriteAllText(Path.Combine(workshop.LocalFolder, ".gitignore"), "*\n");
+        var title = string.IsNullOrWhiteSpace(options.Title) ? options.Name : options.Title.Trim();
+        File.WriteAllText(workshop.ReqPath, ReqFile.CreateSkeleton(id, type, title, branch, baseRef, options.Now));
+        StateFile.Write(workshop.StatePath, AgentState.Idle, options.Now);
+
+        // The playbook goes into Progress verbatim (T3-e); without the plugin folder, the skill runs progress init later.
+        var progress = options.PluginRoot is null ? null : WorkshopCommands.InitProgress(workshop, options.PluginRoot);
+        var progressNote = progress is { ExitCode: ExitCodes.Ok } ? $" {progress.Message}" : " Progress is empty: run sforge progress init.";
+
+        return Outcome.Ok(
+            $"Started {id.Value}: branch {branch} from {baseRef}, worktree {worktreePath}.{progressNote}",
+            new { id = id.Value, type = type.ToKey(), branch, baseRef, worktree = worktreePath, req = workshop.ReqPath,
+                  progress = progress?.ExitCode == ExitCodes.Ok });
+    }
+
+    public static Outcome List(string directory)
+    {
+        var location = RepoLocation.Find(directory);
+        if (location is null)
+        {
+            return Outcome.Error($"{directory} is not inside a git repository.");
+        }
+
+        var workshops = FindWorkshops(location.MainRoot);
+        if (workshops.Count == 0)
+        {
+            return Outcome.Ok("No unfinished workshops.", new { workshops });
+        }
+
+        var lines = workshops.Select(w => $"{w.Id}  {w.Type,-8} {w.Phase,-10} {w.State,-8} {w.Branch}  {w.Title}");
+        return Outcome.Ok(string.Join("\n", lines), new { workshops });
+    }
+
+    /// <summary>Lists the task worktrees that hold a req file.</summary>
+    public static List<WorkshopInfo> FindWorkshops(string mainRoot)
+    {
+        var config = SforgeConfig.Locate(mainRoot);
+        var worktreeRoot = RepoLocation.Normalize(Path.Combine(mainRoot, config.WorktreeRoot));
+        var git = new GitRunner(mainRoot);
+        var porcelain = git.Run("worktree", "list", "--porcelain").Output;
+
+        var result = new List<WorkshopInfo>();
+        string? path = null;
+        string? branch = null;
+        foreach (var raw in porcelain.Split('\n').Append(string.Empty))
+        {
+            var line = raw.TrimEnd('\r');
+            if (line.StartsWith("worktree ", StringComparison.Ordinal))
+            {
+                path = RepoLocation.Normalize(line["worktree ".Length..]);
+                branch = null;
+            }
+            else if (line.StartsWith("branch ", StringComparison.Ordinal))
+            {
+                branch = line["branch ".Length..].Replace("refs/heads/", string.Empty);
+            }
+            else if (line.Length == 0 && path is not null)
+            {
+                var inRoot = path.StartsWith(worktreeRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+                var workshop = new Workshop(path);
+                if (inRoot && workshop.IsWorkshop)
+                {
+                    var req = ReqFile.Load(workshop.ReqPath);
+                    var state = StateFile.TryLoad(workshop.StatePath);
+                    result.Add(new WorkshopInfo(
+                        req.Id ?? Path.GetFileName(path),
+                        req.Title ?? string.Empty,
+                        req.Type ?? string.Empty,
+                        req.Phase ?? string.Empty,
+                        branch ?? req.Branch ?? string.Empty,
+                        path,
+                        state?.State ?? "idle",
+                        state?.UpdatedAt));
+                }
+
+                path = null;
+            }
+        }
+
+        return result.OrderBy(w => w.Id, StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>
+    /// Deletes a task that will not be merged (W-07a). Without <paramref name="confirmed"/> it only
+    /// reports the commits that would be lost, so the developer can decide.
+    /// </summary>
+    public static Outcome Abandon(string directory, string id, bool confirmed)
+    {
+        var found = FindOne(directory, id, out var mainRoot, out var workshop);
+        if (found is not null)
+        {
+            return found;
+        }
+
+        var config = SforgeConfig.Locate(mainRoot!);
+        var git = new GitRunner(mainRoot!);
+        var lost = UnmergedCommits(git, config, workshop!.Branch);
+        if (!confirmed)
+        {
+            var list = lost.Count == 0 ? "no commits" : $"{lost.Count} commit(s):\n  " + string.Join("\n  ", lost);
+            return Outcome.NeedsConfirmation(
+                $"Abandoning {workshop.Id} deletes the worktree {workshop.Path} and the branch {workshop.Branch} with {list}\n" +
+                "Ask the developer; run again with --yes to delete.",
+                new { id = workshop.Id, branch = workshop.Branch, worktree = workshop.Path, lostCommits = lost });
+        }
+
+        git.Run("worktree", "remove", "--force", workshop.Path);
+        git.Run("branch", "-D", workshop.Branch);
+        return Outcome.Ok($"Abandoned {workshop.Id}: removed {workshop.Path} and the branch {workshop.Branch}.",
+            new { id = workshop.Id, branch = workshop.Branch, lostCommits = lost });
+    }
+
+    /// <summary>Removes the worktree and branch of a task that is merged into the base branch (W-08b).</summary>
+    public static Outcome Close(string directory, string id)
+    {
+        var found = FindOne(directory, id, out var mainRoot, out var workshop);
+        if (found is not null)
+        {
+            return found;
+        }
+
+        var config = SforgeConfig.Locate(mainRoot!);
+        var git = new GitRunner(mainRoot!);
+        if (git.HasRemote(config.Remote))
+        {
+            git.TryRun("fetch", "--quiet", config.Remote);
+        }
+
+        var lost = UnmergedCommits(git, config, workshop!.Branch);
+        if (lost.Count > 0)
+        {
+            return Outcome.Error(
+                $"{workshop.Branch} has {lost.Count} commit(s) that are not in '{config.BaseBranch}'. Close a task only after its PR is merged.",
+                new { id = workshop.Id, unmergedCommits = lost });
+        }
+
+        // The merge is verified above, so a forced branch delete loses nothing.
+        git.Run("worktree", "remove", "--force", workshop.Path);
+        git.Run("branch", "-D", workshop.Branch);
+        return Outcome.Ok($"Closed {workshop.Id}: removed {workshop.Path} and the branch {workshop.Branch}.",
+            new { id = workshop.Id, branch = workshop.Branch });
+    }
+
+    private static Outcome? FindOne(string directory, string id, out string? mainRoot, out WorkshopInfo? workshop)
+    {
+        mainRoot = null;
+        workshop = null;
+        var location = RepoLocation.Find(directory);
+        if (location is null)
+        {
+            return Outcome.Error($"{directory} is not inside a git repository.");
+        }
+
+        mainRoot = location.MainRoot;
+        workshop = FindWorkshops(mainRoot).FirstOrDefault(w =>
+            string.Equals(w.Id, id, StringComparison.Ordinal) || string.Equals(w.Branch, id, StringComparison.Ordinal));
+        if (workshop is null)
+        {
+            return Outcome.Error($"No workshop '{id}'. Run sforge list to see the workshops.");
+        }
+
+        if (RepoLocation.PathsEqual(location.WorktreeTop, workshop.Path))
+        {
+            return Outcome.Error("Run this from the main checkout or another folder, not from inside the workshop itself.");
+        }
+
+        return null;
+    }
+
+    /// <summary>Commits on <paramref name="branch"/> that no base branch ref (local or remote) contains.</summary>
+    private static List<string> UnmergedCommits(GitRunner git, SforgeConfig config, string branch)
+    {
+        var args = new List<string> { "log", "--format=%h %s", branch, "--not" };
+        if (git.BranchExists(config.BaseBranch))
+        {
+            args.Add(config.BaseBranch);
+        }
+
+        if (git.RemoteBranchExists(config.Remote, config.BaseBranch))
+        {
+            args.Add($"{config.Remote}/{config.BaseBranch}");
+        }
+
+        var output = git.Run([.. args]).Output;
+        return output.Length == 0 ? [] : output.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
+    }
+
+    /// <summary>
+    /// Picks the start point among the local and the remote base branch: the one that contains the other,
+    /// so neither unpushed local commits nor newer remote commits are left out.
+    /// </summary>
+    internal static (string? Ref, string? Error) ResolveBase(GitRunner git, SforgeConfig config)
+    {
+        var local = git.BranchExists(config.BaseBranch) ? config.BaseBranch : null;
+        var remote = git.RemoteBranchExists(config.Remote, config.BaseBranch) ? $"{config.Remote}/{config.BaseBranch}" : null;
+        if (local is null && remote is null)
+        {
+            return (null, $"The base branch '{config.BaseBranch}' exists neither locally nor on '{config.Remote}'.");
+        }
+
+        if (local is null || remote is null)
+        {
+            return (local ?? remote, null);
+        }
+
+        if (git.IsAncestor(remote, local))
+        {
+            return (local, null);
+        }
+
+        return git.IsAncestor(local, remote)
+            ? (remote, null)
+            : (null, $"The local '{local}' and '{remote}' have diverged. Ask the developer which one to start from, or reconcile them first.");
+    }
+
+    /// <summary>The newest final release tag (vX.Y.Z without a pre-release suffix) on the main branch.</summary>
+    private static (string? Ref, string? Error) LatestReleaseTag(GitRunner git, SforgeConfig config)
+    {
+        var main = git.BranchExists(config.MainBranch)
+            ? config.MainBranch
+            : git.RemoteBranchExists(config.Remote, config.MainBranch) ? $"{config.Remote}/{config.MainBranch}" : null;
+        var tags = main is null ? null : git.TryRun("tag", "--merged", main, "--list", "v*", "--sort=-v:refname");
+        var tag = tags is { Success: true }
+            ? tags.Output.Split('\n').Select(t => t.Trim()).FirstOrDefault(t => ReleaseTagPattern().IsMatch(t))
+            : null;
+        return tag is null
+            ? (null, $"No release tag vX.Y.Z was found on '{config.MainBranch}'; a hotfix starts from the latest one.")
+            : (tag, null);
+    }
+
+    [GeneratedRegex(@"^v\d+\.\d+\.\d+$")]
+    private static partial Regex ReleaseTagPattern();
+}

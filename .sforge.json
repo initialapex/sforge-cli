@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "baseBranch": "develop",
+  "mainBranch": "main",
+  "remote": "origin",
+  "platform": "github",
+  "worktreeRoot": ".claude/worktrees",
+  "languages": [
+    "csharp"
+  ],
+  "versionFiles": [],
+  "changelog": "CHANGELOG.md"
+}

@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Sforge.Cli/Sforge.Cli.csproj" />
+    <Project Path="src/Sforge.Core/Sforge.Core.csproj" />
+    <Project Path="src/Sforge.Ui/Sforge.Ui.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Sforge.Core.Tests/Sforge.Core.Tests.csproj" />
+    <Project Path="tests/Sforge.UiTestApp/Sforge.UiTestApp.csproj" />
+  </Folder>
+</Solution>

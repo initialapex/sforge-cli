@@ -1,0 +1,11 @@
+<Project>
+  <!-- Settings shared by every project in the repository. -->
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Authors>Scott Chang</Authors>
+    <Copyright>Copyright (c) 2026 Scott Chang</Copyright>
+  </PropertyGroup>
+</Project>
