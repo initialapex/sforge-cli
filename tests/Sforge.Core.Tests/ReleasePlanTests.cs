@@ -109,7 +109,8 @@ public sealed class ReleasePlanTests : IDisposable
         var plan = ReleasePlan.Run(_repo.Root, null, Today, NoLookup).Message;
 
         Assert.Contains("### Fixes\n\n- help never runs a command (#7)\n- no crash on start\n", plan, StringComparison.Ordinal);
-        Assert.Contains("### Other changes\n\n- mention help in the README (#7)\n", plan, StringComparison.Ordinal);
+        // "set up sforge" is the direct setup commit that the test repository starts with.
+        Assert.Contains("### Other changes\n\n- set up sforge\n- mention help in the README (#7)\n", plan, StringComparison.Ordinal);
         Assert.DoesNotContain("lock the tests", plan, StringComparison.Ordinal);
         Assert.DoesNotContain("Merge ", plan, StringComparison.Ordinal);
     }

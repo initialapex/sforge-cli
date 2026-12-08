@@ -226,7 +226,9 @@ public sealed class ReleasePackageTests : IDisposable
     [Trait("AC", "release.package-worktree-config")]
     public void ATaskWorktree_ReadsItsOwnSettings()
     {
-        var settings = Settings("\"versionFiles\": [\"app.json\"]");
+        var config = JsonNode.Parse(File.ReadAllText(Path.Combine(_repo.Root, ".sforge.json")))!.AsObject();
+        config["versionFiles"] = new JsonArray("app.json");
+        var settings = config.ToJsonString();
         var worktree = Path.Combine(_repo.Root, ".claude", "worktrees", "20261208-version-files");
         _repo.Git.Run("worktree", "add", "-q", "-b", "chore/version-files", worktree, "develop");
         _repo.Commit(new GitRunner(worktree), ".sforge.json", settings, "chore: version files");
