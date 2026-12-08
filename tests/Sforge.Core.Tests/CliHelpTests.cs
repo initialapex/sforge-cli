@@ -43,8 +43,8 @@ public sealed class CliHelpTests : IDisposable
 
         Assert.True(code == 0, error);
         Assert.Contains("setup [--repo <folder>]", output);
-        Assert.False(repo.Git.Run("config", "--get", "core.hooksPath").Success, "setup --help set core.hooksPath");
-        Assert.False(repo.Git.Run("rev-parse", "--verify", "--quiet", "refs/heads/chore/sforge-setup").Success,
+        Assert.False(repo.Git.TryRun("config", "--get", "core.hooksPath").Success, "setup --help set core.hooksPath");
+        Assert.False(repo.Git.TryRun("rev-parse", "--verify", "--quiet", "refs/heads/chore/sforge-setup").Success,
             "setup --help started the setup workshop");
     }
 
