@@ -37,7 +37,7 @@ public static class TargetCommand
         }
 
         var git = new GitRunner(workshop.WorktreePath);
-        var config = SforgeConfig.Locate(Repo.RepoLocation.Find(workshop.WorktreePath)!.MainRoot);
+        var config = SforgeConfig.Locate(Repo.RepoLocation.Find(workshop.WorktreePath)!);
         var files = LockService.TestFiles(git, new FileSource.WorkingTree(), config.TestPaths);
         var tagged = TestLocator.FindTagged(files, autoIds);
         var missing = autoIds.Where(id => tagged.All(t => t.CaseId != id)).ToList();

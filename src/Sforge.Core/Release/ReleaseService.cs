@@ -40,7 +40,7 @@ public static partial class ReleaseService
         }
 
         version = version.TrimStart('v');
-        var config = SforgeConfig.Locate(root);
+        var config = SforgeConfig.Locate(location);
         var git = new GitRunner(root);
         var branch = $"release/v{version}";
         var open = TaskService.FindWorkshops(root).FirstOrDefault(w => w.Branch.StartsWith("release/", StringComparison.Ordinal));
@@ -87,8 +87,9 @@ public static partial class ReleaseService
             }
         }
 
-        var section = ReleasePlan.Changelog(version, DateOnly.FromDateTime(now.Date),
-            ReleasePlan.Entries(task, LastRelease(task, config) is { } last ? $"{last}..HEAD" : "HEAD"));
+        var changes = ReleasePlan.Changes(task, LastRelease(task, config) is { } last ? $"{last}..HEAD" : "HEAD", config,
+            pullRequests ?? ReleasePlan.DefaultLookup(config));
+        var section = ReleasePlan.Changelog(version, DateOnly.FromDateTime(now.Date), changes.Entries);
         var changelogPath = Path.Combine(worktree, config.Changelog);
         var existing = File.Exists(changelogPath) ? File.ReadAllText(changelogPath).Replace("\r\n", "\n") : "# Changelog\n";
         File.WriteAllText(changelogPath, InsertSection(existing, section));
@@ -110,6 +111,11 @@ public static partial class ReleaseService
         var versioning = Sforge.Core.Versioning.VersionCheck.Inspect(worktree, config, scriptsFolder ?? Sforge.Core.Versioning.VersionCheck.DefaultScriptsFolder(),
             packageScripts ?? Sforge.Core.Versioning.VersionCheck.DefaultPackageScriptsFolder());
         var warnings = Sforge.Core.Versioning.VersionCheck.Warnings(versioning).ToList();
+        if (ReleasePlan.LeftOutWarning(changes.LeftOut) is { } leftOut)
+        {
+            warnings.Add(leftOut);
+        }
+
         var message = $"Started {branch} in {worktree}: set the version in {string.Join(", ", changed)}. Review the changelog, verify, then run sforge release finish.";
         if (warnings.Count > 0)
         {
@@ -133,7 +139,7 @@ public static partial class ReleaseService
             return Outcome.Error($"{directory} is not inside a git repository.");
         }
 
-        var config = SforgeConfig.Locate(location.MainRoot);
+        var config = SforgeConfig.Locate(location);
         var git = new GitRunner(location.MainRoot);
         string target;
         string version;
@@ -186,7 +192,7 @@ public static partial class ReleaseService
         }
 
         var root = location.MainRoot;
-        var config = SforgeConfig.Locate(root);
+        var config = SforgeConfig.Locate(new RepoLocation(root, workshop.WorktreePath));
         var task = new GitRunner(workshop.WorktreePath);
         var branch = task.CurrentBranch() ?? string.Empty;
         var match = ReleaseBranch().Match(branch);

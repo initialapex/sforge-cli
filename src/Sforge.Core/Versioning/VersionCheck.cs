@@ -83,7 +83,7 @@ public static partial class VersionCheck
         }
 
         var bundled = scriptsFolder ?? DefaultScriptsFolder();
-        var report = Inspect(location.WorktreeTop, SforgeConfig.Locate(location.MainRoot), bundled, packageScriptsFolder ?? DefaultPackageScriptsFolder());
+        var report = Inspect(location.WorktreeTop, SforgeConfig.Locate(location), bundled, packageScriptsFolder ?? DefaultPackageScriptsFolder());
         var lines = new List<string>
         {
             "Toolchains: " + (report.Toolchains.Count == 0 ? "none found" : string.Join(", ", report.Toolchains)),
@@ -153,12 +153,33 @@ public static partial class VersionCheck
         return folder is not null && Directory.Exists(folder) ? folder : null;
     }
 
+    /// <summary>The configuration the package script reads by default, next to itself.</summary>
+    public const string PackageConfig = "package.psd1";
+
+    /// <summary>
+    /// The project's package scripts among the tracked files: a <see cref="PackageScript"/> counts only with a tracked
+    /// <see cref="PackageConfig"/> in the same folder. Without one it cannot package anything; it is a template, such
+    /// as the one sforge itself ships under <c>skills/release-package/scripts</c>.
+    /// </summary>
+    public static List<string> ProjectPackageScripts(IReadOnlyCollection<string> trackedFiles)
+    {
+        var configs = trackedFiles
+            .Where(f => Path.GetFileName(f).Equals(PackageConfig, StringComparison.OrdinalIgnoreCase))
+            .Select(FolderOf)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return trackedFiles
+            .Where(f => Path.GetFileName(f).Equals(PackageScript, StringComparison.OrdinalIgnoreCase) && configs.Contains(FolderOf(f)))
+            .ToList();
+
+        static string FolderOf(string file) => Path.GetDirectoryName(file.Replace('/', Path.DirectorySeparatorChar)) ?? string.Empty;
+    }
+
     /// <summary>Toolchains whose builds ship as a package that the script can make (setup-propose, 2026-12-07).</summary>
     private static bool IsPackaged(string toolchain) => toolchain is "msbuild" or "esp-idf";
 
     private static PackageState InspectPackage(string worktree, List<string> files, SforgeConfig config, IReadOnlyCollection<string> toolchains, string? packageScripts)
     {
-        var copy = files.FirstOrDefault(f => Path.GetFileName(f).Equals(PackageScript, StringComparison.OrdinalIgnoreCase));
+        var copy = ProjectPackageScripts(files).FirstOrDefault();
         if (copy is null)
         {
             var propose = string.IsNullOrWhiteSpace(config.PackageCommand) && toolchains.Any(IsPackaged) ? "release-package" : null;

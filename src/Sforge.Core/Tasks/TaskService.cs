@@ -62,7 +62,7 @@ public static partial class TaskService
             return Outcome.Error($"sforge is not set up in {root}. Run /sforge:setup first.");
         }
 
-        var config = SforgeConfig.Locate(root);
+        var config = SforgeConfig.Locate(location);
         var git = new GitRunner(root);
         var id = TaskId.Create(DateOnly.FromDateTime(options.Now.Date), options.Name);
         var branch = type == TaskType.Hotfix ? $"hotfix/v{options.HotfixVersion}" : $"{type.ToKey()}/{options.Name}";

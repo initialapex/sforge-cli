@@ -37,7 +37,7 @@ public static class LockCommands
             return reqBase;
         }
 
-        var config = SforgeConfig.Locate(location.MainRoot);
+        var config = SforgeConfig.Locate(location);
         var git = new GitRunner(location.WorktreeTop);
         return git.RemoteBranchExists(config.Remote, config.BaseBranch) ? $"{config.Remote}/{config.BaseBranch}" : config.BaseBranch;
     }
@@ -66,7 +66,7 @@ public static class LockCommands
             LockCheckMode.Head => new FileSource.Commit("HEAD"),
             _ => new FileSource.WorkingTree(),
         };
-        var testPaths = SforgeConfig.Locate(location.MainRoot).TestPaths;
+        var testPaths = SforgeConfig.Locate(location).TestPaths;
         var items = LockService.BaselineItems(git, baseline, testPaths);
         var violations = LockService.Compare(items, LockService.Snapshot(git, source, baseline.CaseIds, testPaths), allowed);
         return violations.Count == 0
@@ -103,7 +103,7 @@ public static class LockCommands
             return Outcome.Ok("No target commit on this branch: nothing is locked yet.", new { items = Array.Empty<LockedItem>() });
         }
 
-        var items = LockService.BaselineItems(git, baseline, SforgeConfig.Locate(location.MainRoot).TestPaths).Values.ToList();
+        var items = LockService.BaselineItems(git, baseline, SforgeConfig.Locate(location).TestPaths).Values.ToList();
         var lines = items.Select(i => $"{i.Kind,-8} {i.Key}{(i.CaseId is null ? string.Empty : $"  ({i.CaseId})")}");
         return Outcome.Ok($"Locked since {baseline.TargetSha[..7]} ({baseline.TaskId}):\n" + string.Join("\n", lines),
             new { target = baseline.TargetSha, items, unlocks = baseline.Unlocks });
@@ -142,7 +142,7 @@ public static class LockCommands
 
             // The project files on disk decide whether the file is test code, without listing the repository.
             var relative = Path.GetRelativePath(location.WorktreeTop, filePath).Replace('\\', '/');
-            var testPaths = SforgeConfig.Locate(location.MainRoot).TestPaths;
+            var testPaths = SforgeConfig.Locate(location).TestPaths;
             if (!TestScope.OnDisk(location.WorktreeTop, testPaths).IsTest(relative))
             {
                 return null;
