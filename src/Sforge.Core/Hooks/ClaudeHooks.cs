@@ -106,6 +106,17 @@ public static class ClaudeHooks
         }
     }
 
+    /// <summary>
+    /// The <c>state</c> hook: writes the state of the hook's session (<c>session_id</c>) in the workshop that contains
+    /// its <c>cwd</c>; idle counts a finished turn. Does nothing outside a workshop (session-state).
+    /// </summary>
+    public static void RecordState(string inputJson, AgentState state, Func<string, string?> env, DateTimeOffset now) =>
+        throw new NotImplementedException();
+
+    /// <summary>The SessionStart hook's part of session-state: the session's file exists (idle) from its start.</summary>
+    public static void RecordSessionStart(string inputJson, Func<string, string?> env, DateTimeOffset now) =>
+        throw new NotImplementedException();
+
     /// <summary>The workshop whose worktree contains <paramref name="directory"/>, or null.</summary>
     public static Workshop? FindWorkshop(string? directory)
     {

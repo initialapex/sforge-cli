@@ -62,6 +62,9 @@ public sealed class SforgeConfig
     /// <summary>The changelog the release flow writes the new section into.</summary>
     public string Changelog { get; set; } = "CHANGELOG.md";
 
+    /// <summary>Meeting roles: who may be invited without asking, and the project's role definitions (roles-config).</summary>
+    public Meeting.RolesSettings? Roles { get; set; }
+
     /// <summary>Branches that need developer confirmation before a push (T0-2, W-07b).</summary>
     [JsonIgnore]
     public IReadOnlyList<string> ProtectedBranches => [BaseBranch, MainBranch];
