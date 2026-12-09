@@ -54,6 +54,12 @@ public static partial class DoctorService
     /// <summary>The oldest Claude Code the app works with; minimum versions live only here.</summary>
     public const string MinimumClaudeVersion = "2.1.280";
 
+    // Reasons shared by an item and its waiting form, so a waiting item still says why it matters.
+    private const string HostLoginWhy = "Without it the agent cannot push the task branch or open its pull request.";
+    private const string ConfigWhy = "The settings (.sforge.json) tell sforge the base branch, the platform, and the worktree folder; without them no task starts.";
+    private const string HooksWhy = "The commit-msg hook stops commits that change locked tests without the developer's agreement.";
+    private const string RepoCliWhy = "The app and the git hooks call the sforge.exe recorded in this clone; after a plugin update the old path is gone.";
+
     private static readonly TimeSpan QuickTimeout = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan PluginListTimeout = TimeSpan.FromSeconds(60);
 
@@ -86,13 +92,13 @@ public static partial class DoctorService
         List<DoctorItem> repoItems = location is null
             ?
             [
-                WaitFor("sforge-config", Repo, "Settings of this repository", "git-repo"),
-                WaitFor("git-hooks", Repo, "Git hooks of this clone", "git-repo"),
-                WaitFor("repo-cli", Repo, "sforge.exe of this clone", "git-repo"),
+                WaitFor("sforge-config", Repo, "Settings of this repository", ConfigWhy, "git-repo"),
+                WaitFor("git-hooks", Repo, "Git hooks of this clone", HooksWhy, "git-repo"),
+                WaitFor("repo-cli", Repo, "sforge.exe of this clone", RepoCliWhy, "git-repo"),
             ]
             : [CheckConfig(location, exe), CheckHooks(location, exe), CheckRepoCli(location, plugin, pluginInfo)];
         var hostLogin = location is null
-            ? WaitFor("host-login", Machine, "Hosting login", "git-repo")
+            ? WaitFor("host-login", Machine, "Hosting login", HostLoginWhy, "git-repo")
             : CheckHostLogin(tools, location, pluginInfo?.Exe ?? options.SforgeExecutable);
 
         var items = new List<DoctorItem> { claude, plugin, cli, git };
@@ -130,12 +136,21 @@ public static partial class DoctorService
                 new DoctorFix(Terminal, null, "Install Claude Code", ["winget install --id Anthropic.ClaudeCode -e"], null, null));
         }
 
-        var version = ParseVersion(result.FirstLine);
-        if (version is null || Compare(version, MinimumClaudeVersion) < 0)
+        var version = result.TimedOut || result.ExitCode != 0 ? null : ParseVersion(result.FirstLine);
+        if (version is null)
         {
-            var shown = version ?? result.FirstLine;
-            return new DoctorItem("claude", Machine, Block, title, $"{shown} is older than {MinimumClaudeVersion}.", why, [],
-                Facts(("version", shown), ("minimum", MinimumClaudeVersion)),
+            // Claude Code started but did not report a version: it is broken, not old, so updating may not help.
+            var answer = result.TimedOut
+                ? "did not answer in time"
+                : $"exited with {result.ExitCode.ToString(CultureInfo.InvariantCulture)}" + (result.FirstLine.Length > 0 ? $": {result.FirstLine}" : string.Empty);
+            return new DoctorItem("claude", Machine, Block, title, $"claude --version {answer}.", why, [],
+                Facts(("minimum", MinimumClaudeVersion)), null);
+        }
+
+        if (Compare(version, MinimumClaudeVersion) < 0)
+        {
+            return new DoctorItem("claude", Machine, Block, title, $"{version} is older than {MinimumClaudeVersion}.", why, [],
+                Facts(("version", version), ("minimum", MinimumClaudeVersion)),
                 new DoctorFix(Terminal, null, "Update Claude Code", ["claude update"], null, null));
         }
 
@@ -170,19 +185,19 @@ public static partial class DoctorService
         }
 
         var entries = list.OfType<JsonObject>()
-            .Where(p => (p["id"]?.GetValue<string>() ?? string.Empty).StartsWith("sforge@", StringComparison.Ordinal))
+            .Where(p => (Text(p["id"]) ?? string.Empty).StartsWith("sforge@", StringComparison.Ordinal))
             .ToList();
-        var entry = entries.FirstOrDefault(p => p["enabled"]?.GetValue<bool>() == true) ?? entries.FirstOrDefault();
+        var entry = entries.FirstOrDefault(Enabled) ?? entries.FirstOrDefault();
         if (entry is null)
         {
             return (new DoctorItem("plugin", Machine, Block, title, "The sforge plugin is not installed.", why, [], NoFacts,
                 new DoctorFix(App, "install-plugin", "Install the sforge plugin", [], null, null)), null);
         }
 
-        var id = entry["id"]!.GetValue<string>();
-        var info = new PluginInfo(id, entry["version"]?.GetValue<string>() ?? string.Empty, entry["installPath"]?.GetValue<string>() ?? string.Empty);
+        var id = Text(entry["id"])!;
+        var info = new PluginInfo(id, Text(entry["version"]) ?? string.Empty, Text(entry["installPath"]) ?? string.Empty);
         var facts = Facts(("id", id), ("version", info.Version), ("installPath", info.InstallPath));
-        if (entry["enabled"]?.GetValue<bool>() != true)
+        if (!Enabled(entry))
         {
             return (new DoctorItem("plugin", Machine, Block, title, $"{id} {info.Version} is installed but disabled.", why, [], facts,
                 new DoctorFix(App, "enable-plugin", "Enable the sforge plugin", [$"claude plugin enable {id}"], null, null)), info);
@@ -209,8 +224,8 @@ public static partial class DoctorService
         try
         {
             var manifest = JsonNode.Parse(File.ReadAllText(Path.Combine(info.Tools, "sforge-cli.json")));
-            pinned = manifest?["version"]?.GetValue<string>();
-            sha256 = manifest?["sha256"]?.GetValue<string>();
+            pinned = Text(manifest?["version"]);
+            sha256 = Text(manifest?["sha256"]);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -266,7 +281,7 @@ public static partial class DoctorService
     /// <summary>The gh or glab login for the repository's host; null when the platform has none.</summary>
     private static DoctorItem? CheckHostLogin(ToolRunner tools, RepoLocation location, string? sforgeExecutable)
     {
-        const string why = "Without it the agent cannot push the task branch or open its pull request.";
+        const string why = HostLoginWhy;
         var git = new GitRunner(location.MainRoot);
         var config = SforgeConfig.Locate(location.MainRoot);
         var url = git.TryRun("remote", "get-url", config.Remote) is { Success: true } r ? r.Output : null;
@@ -354,7 +369,7 @@ public static partial class DoctorService
     private static DoctorItem CheckConfig(RepoLocation location, string exe)
     {
         const string title = "Settings of this repository";
-        const string why = "The settings (.sforge.json) tell sforge the base branch, the platform, and the worktree folder; without them no task starts.";
+        const string why = ConfigWhy;
         var root = location.MainRoot;
         if (SforgeConfig.InRepository(root))
         {
@@ -387,7 +402,7 @@ public static partial class DoctorService
     private static DoctorItem CheckHooks(RepoLocation location, string exe)
     {
         const string title = "Git hooks of this clone";
-        const string why = "The commit-msg hook stops commits that change locked tests without the developer's agreement.";
+        const string why = HooksWhy;
         var root = location.MainRoot;
         var git = new GitRunner(root);
         var folder = GitHookScripts.FolderFor(git);
@@ -419,7 +434,7 @@ public static partial class DoctorService
     private static DoctorItem CheckRepoCli(RepoLocation location, DoctorItem plugin, PluginInfo? info)
     {
         const string title = "sforge.exe of this clone";
-        const string why = "The app and the git hooks call the sforge.exe recorded in this clone; after a plugin update the old path is gone.";
+        const string why = RepoCliWhy;
         if (plugin.Status != Ok || info is null)
         {
             return new DoctorItem("repo-cli", Repo, Wait, title, "Waits for the sforge plugin.", why, ["plugin"], NoFacts, null);
@@ -446,8 +461,15 @@ public static partial class DoctorService
         new(App, "setup", label,
             [$"\"{exe}\" setup --repo \"{root}\"" + (confirm is null ? string.Empty : " --replace-hooks-path")], null, confirm);
 
-    private static DoctorItem WaitFor(string id, string group, string title, string dependency) =>
-        new(id, group, Wait, title, $"Waits for {dependency}.", string.Empty, [dependency], NoFacts, null);
+    private static DoctorItem WaitFor(string id, string group, string title, string why, string dependency) =>
+        new(id, group, Wait, title, $"Waits for {dependency}.", why, [dependency], NoFacts, null);
+
+    /// <summary>The node's string value; null when it is missing or not a string (outside programs may change their JSON).</summary>
+    private static string? Text(JsonNode? node) =>
+        node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+
+    private static bool Enabled(JsonObject entry) =>
+        entry["enabled"] is JsonValue value && value.TryGetValue<bool>(out var enabled) && enabled;
 
     private static IReadOnlyDictionary<string, string> Facts(params (string Name, string Value)[] facts) =>
         facts.ToDictionary(f => f.Name, f => f.Value, StringComparer.Ordinal);
@@ -536,11 +558,11 @@ public static partial class DoctorService
             var folder = System.IO.Directory.Exists(directory) ? directory : Path.GetTempPath();
             var result = runner.Run(new ProcessSpec(file, arguments, new Dictionary<string, string>(), folder), timeout);
             var started = !(result.ExitCode == -1 && !result.TimedOut && result.Output.FirstOrDefault()?.StartsWith("Cannot start", StringComparison.Ordinal) == true);
-            return new ToolResult(started, result.ExitCode, result.Output);
+            return new ToolResult(started, result.ExitCode, result.TimedOut, result.Output);
         }
     }
 
-    private sealed record ToolResult(bool Started, int ExitCode, IReadOnlyList<string> Lines)
+    private sealed record ToolResult(bool Started, int ExitCode, bool TimedOut, IReadOnlyList<string> Lines)
     {
         public string StdOut => string.Join("\n", Lines.Where(l => !l.StartsWith("stderr: ", StringComparison.Ordinal)));
 

@@ -317,6 +317,95 @@ public sealed class DoctorTests : IDisposable
         Assert.Equal("setup", cli.Fix!.Action);
         Assert.StartsWith($"\"{PluginExe}\" setup --repo", cli.Fix.Commands.Single());
     }
+
+    [Theory]
+    [InlineData(1, false, "exited with 1: boom")]
+    [InlineData(0, true, "did not answer in time")]
+    public void AClaudeCodeThatDoesNotReportItsVersion_BlocksWithoutCallingItOld(int exitCode, bool timedOut, string expected)
+    {
+        _tools.Answer("claude --version", 0, "unused");
+        var tools = new TimedOutClaude(_tools, exitCode, timedOut);
+
+        var claude = DoctorService.Check(new DoctorOptions(_repo.Root, null, tools)).Items.Single(i => i.Id == "claude");
+
+        Assert.Equal(DoctorService.Block, claude.Status);
+        Assert.Contains(expected, claude.Detail, StringComparison.Ordinal);
+        Assert.DoesNotContain("older", claude.Detail, StringComparison.Ordinal);
+        Assert.False(claude.Facts.ContainsKey("version"));
+        Assert.Null(claude.Fix);
+    }
+
+    [Fact]
+    public void AClaudeCodeWithoutAVersionNumber_BlocksWithoutCallingItOld()
+    {
+        _tools.Answer("claude --version", 0, "Claude Code");
+
+        var claude = Item(Check(), "claude");
+
+        Assert.Equal(DoctorService.Block, claude.Status);
+        Assert.DoesNotContain("older", claude.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void APluginListWithUnexpectedTypes_IsReadWithoutFailing()
+    {
+        _tools.Answer("claude plugin list --json", 0,
+            new JsonArray(
+                new JsonObject { ["id"] = 42, ["enabled"] = true },
+                new JsonObject { ["id"] = "sforge@sforge", ["version"] = 3, ["enabled"] = "yes", ["installPath"] = _plugin })
+            .ToJsonString());
+
+        var plugin = Item(Check(), "plugin");
+
+        Assert.Equal(DoctorService.Block, plugin.Status);
+        Assert.Equal("enable-plugin", plugin.Fix!.Action);
+        Assert.Equal(string.Empty, plugin.Facts["version"]);
+    }
+
+    [Fact]
+    public void WaitingItems_SayWhyTheyMatter()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "sforge-tests", Guid.NewGuid().ToString("N")[..8], "plain");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var report = Check(folder);
+
+            Assert.All(report.Items, i => Assert.False(string.IsNullOrWhiteSpace(i.Why), $"{i.Id} has no why"));
+            Assert.Contains(report.Items, i => i.Status == DoctorService.Wait);
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(folder)!, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void EachFix_SaysWhoRunsIt()
+    {
+        SetPluginList(enabled: false);
+        Assert.Equal("app", Item(Check(), "plugin").Fix!.Kind);
+
+        SetPluginList(enabled: true);
+        _tools.Answer($"{PluginExe} --version", 0, "0.2.0");
+        Assert.Equal("app", Item(Check(), "cli").Fix!.Kind);
+
+        _tools.Remove("claude --version");
+        Assert.Equal("terminal", Item(Check(), "claude").Fix!.Kind);
+
+        _tools.Answer("claude --version", 0, "2.1.339 (Claude Code)");
+        _repo.Git.Run("config", "--unset", "core.hooksPath");
+        Assert.Equal("app", Item(Check(), "git-hooks").Fix!.Kind);
+    }
+
+    /// <summary>Answers <c>claude --version</c> with a failure or a timeout and everything else as <paramref name="inner"/> does.</summary>
+    private sealed class TimedOutClaude(IProcessRunner inner, int exitCode, bool timedOut) : IProcessRunner
+    {
+        public ProcessResult Run(ProcessSpec spec, TimeSpan timeout) =>
+            spec.File == "claude" && spec.Arguments.SequenceEqual(["--version"])
+                ? new ProcessResult(exitCode, exitCode == 0 ? [] : ["stderr: boom"], timedOut)
+                : inner.Run(spec, timeout);
+    }
 }
 
 /// <summary><c>sforge doctor</c> through the command line, with this machine's real tools (doctor.cli).</summary>
