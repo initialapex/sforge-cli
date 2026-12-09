@@ -39,8 +39,10 @@ public sealed class ProcessRunner : IProcessRunner
             info.ArgumentList.Add(argument);
         }
 
-        // The role variables come only from the spec: a background launch may start Claude Code's shared daemon,
-        // and every later background session inherits the daemon's environment.
+        // A role must not inherit the lead's Claude Code session variables, and the role variables come only from
+        // the spec: a background launch may start Claude Code's shared daemon, which passes its environment on to
+        // every later background session.
+        RoleProcessEnvironment.RemoveHostVariables(info.Environment, PersistentVariableNames());
         info.Environment.Remove(Participants.RoleVariable);
         info.Environment.Remove(Participants.ThreadVariable);
         foreach (var (name, value) in spec.Environment)
@@ -101,6 +103,29 @@ public sealed class ProcessRunner : IProcessRunner
 
         Thread.Sleep(200);
         return new ProcessResult(process.ExitCode, Snapshot(output));
+    }
+
+    /// <summary>
+    /// Windows: the variable names a new terminal starts with (the registry's User and Machine environment).
+    /// Elsewhere null, which selects the fixed list of host variables.
+    /// </summary>
+    private static HashSet<string>? PersistentVariableNames()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var target in new[] { EnvironmentVariableTarget.User, EnvironmentVariableTarget.Machine })
+        {
+            foreach (var name in Environment.GetEnvironmentVariables(target).Keys.Cast<string>())
+            {
+                names.Add(name);
+            }
+        }
+
+        return names;
     }
 
     private static List<string> Snapshot(List<string> output)
