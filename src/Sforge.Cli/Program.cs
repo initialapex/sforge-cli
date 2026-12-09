@@ -264,7 +264,7 @@ public static class Program
         IRoleBackend backend = backendName == HeadlessBackend.Key
             ? new HeadlessBackend(runner, SforgeExecutable ?? "sforge", pluginDir)
             : new BackgroundBackend(runner, () => DateTimeOffset.Now, Thread.Sleep, pluginDir);
-        return Write(MeetRunner.Run(cwd, p[2], backend, new MeetOptions(TimeSpan.FromMinutes(minutes), maxCost), Participants.Process),
+        return Write(MeetRunner.Run(cwd, p[2], backend, new MeetOptions(TimeSpan.FromMinutes(minutes), maxCost, SforgeExecutable), Participants.Process),
             parsed, stdout, stderr);
     }
 
