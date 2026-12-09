@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using Sforge.Core.Archive;
 using Sforge.Core.Config;
 using Sforge.Core.Git;
 using Sforge.Core.Repo;
@@ -274,6 +275,23 @@ public static partial class ReleaseService
         // the workshop, keep it whole for sforge close; the release itself is done by now.
         var done = $"Released {tag}:\n- " + string.Join("\n- ", steps.Take(steps.Count - 1));
         var id = ReqFile.Load(workshop.ReqPath).Id;
+
+        // archive-release: the req file and the threads go with the worktree, so archive them first.
+        var archive = string.Empty;
+        var info = TaskService.FindWorkshops(root).FirstOrDefault(w => RepoLocation.PathsEqual(w.Path, workshop.WorktreePath));
+        if (info is not null)
+        {
+            var archived = TaskArchive.Write(root, config, info, ArchiveStatus.Released, null, null, DateTimeOffset.Now);
+            if (archived.ExitCode != ExitCodes.Ok)
+            {
+                return Outcome.Ok($"{done}\n{archived.Message}\nThe workshop was kept. After that, from {root} run: sforge close {id}",
+                    new { tag, steps, cleanup = $"sforge close {id}" });
+            }
+
+            archive = "\n" + archived.Message;
+            done += archive;
+        }
+
         if (IsInside(location.WorktreeTop, workshop.WorktreePath))
         {
             return Outcome.Ok($"{done}\nThe workshop was kept because this command ran inside it. From the main checkout ({root}), run: sforge close {id}",
@@ -289,7 +307,7 @@ public static partial class ReleaseService
         }
 
         git.Run("branch", "-D", branch);
-        return Outcome.Ok($"Released {tag}:\n- " + string.Join("\n- ", steps), new { tag, steps });
+        return Outcome.Ok($"Released {tag}:\n- " + string.Join("\n- ", steps) + archive, new { tag, steps });
     }
 
     /// <summary>Merges <paramref name="source"/> into <paramref name="target"/> where target is checked out, or in a temporary worktree.</summary>
