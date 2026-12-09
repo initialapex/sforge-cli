@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.2.0 (2026-12-09)
+
+### Features
+
+- Meeting room: threads, roles, and meet run (#9)
+- Archive a task with its meeting records at close, abandon, and release finish (#14)
+
+### Fixes
+
+- start role sessions without the lead's Claude Code session variables (#10)
+- keep the store under %USERPROFILE%\.sforge so the desktop app and a terminal share it (#11)
+- give roles the absolute sforge command and fail a turn that never read its messages (#12)
+- find the last release tagged on the main branch (#13)
+
 ## v0.1.0 (2026-12-08)
 
 ### Features
