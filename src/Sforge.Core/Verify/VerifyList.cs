@@ -14,8 +14,11 @@ public sealed record LatestResult(string Result, string Commit, string By, strin
 /// </summary>
 public sealed record CaseVerification(string Id, string? Level, LatestResult? Latest, bool AtHead, bool Ok, string? Problem);
 
-/// <summary>Counts over the cases: failed holds FAIL and INCONCLUSIVE, outdated a pass recorded before HEAD.</summary>
-public sealed record VerifySummary(int Total, int Ok, int Unverified, int Failed, int Outdated);
+/// <summary>
+/// Counts over the cases; every case is in exactly one of ok, unverified, failed (FAIL and INCONCLUSIVE), outdated
+/// (a pass recorded before HEAD), and needsDeveloper (a manual case passed at HEAD by someone else).
+/// </summary>
+public sealed record VerifySummary(int Total, int Ok, int Unverified, int Failed, int Outdated, int NeedsDeveloper);
 
 public sealed record VerifyListView(string Head, IReadOnlyList<CaseVerification> Cases, VerifySummary Summary);
 
@@ -30,10 +33,12 @@ public static class VerifyList
         foreach (var entry in ReqDocument.Section(req.Body, "Acceptance")?.Entries ?? [])
         {
             latest.TryGetValue(entry.Name, out var result);
-            var problem = ProblemOf(entry.Name, result, head);
+            // The req file's level counts: a case made manual after a session recorded it still needs the developer.
+            var level = entry.Field("level") ?? result?.Level;
+            var problem = ProblemOf(entry.Name, level, result, head);
             cases.Add(new CaseVerification(
                 entry.Name,
-                entry.Field("level"),
+                level,
                 result is null ? null : new LatestResult(result.Result, result.Commit, result.By, result.Evidence, result.Note, result.RecordedAt),
                 result is not null && result.Commit == head,
                 problem is null,
@@ -44,23 +49,28 @@ public static class VerifyList
     }
 
     /// <summary>What <c>check pr</c> says about one case, or null when the case lets the PR open.</summary>
-    private static string? ProblemOf(string id, CaseResult? result, string head) => result switch
+    private static string? ProblemOf(string id, string? level, CaseResult? result, string head) => result switch
     {
         null => $"'{id}' has no verification result.",
         _ when !VerifyResults.IsPass(result.Result) => $"'{id}' is {result.Result}.",
         _ when result.Commit != head => $"'{id}' was verified at {Short(result.Commit)}, not at HEAD {Short(head)}: verify it again.",
-        _ when result.Level == "manual" && result.By != "developer" => $"'{id}' is manual and needs the developer's confirmation.",
+        _ when level == "manual" && result.By != "developer" => $"'{id}' is manual and needs the developer's confirmation.",
         _ => null,
     };
 
     private static string Short(string commit) => commit.Length > 7 ? commit[..7] : commit;
 
-    public static VerifySummary Summarize(IReadOnlyList<CaseVerification> cases) => new(
-        cases.Count,
-        cases.Count(c => c.Ok),
-        cases.Count(c => c.Latest is null),
-        cases.Count(c => c.Latest is { } l && !VerifyResults.IsPass(l.Result)),
-        cases.Count(c => c.Latest is { } l && VerifyResults.IsPass(l.Result) && !c.AtHead));
+    public static VerifySummary Summarize(IReadOnlyList<CaseVerification> cases)
+    {
+        static bool Passed(CaseVerification c) => c.Latest is { } l && VerifyResults.IsPass(l.Result);
+        return new VerifySummary(
+            cases.Count,
+            cases.Count(c => c.Ok),
+            cases.Count(c => c.Latest is null),
+            cases.Count(c => c.Latest is not null && !Passed(c)),
+            cases.Count(c => Passed(c) && !c.AtHead),
+            cases.Count(c => Passed(c) && c.AtHead && !c.Ok));
+    }
 
     public static Outcome Run(string directory)
     {
@@ -71,7 +81,16 @@ public static class VerifyList
         }
 
         var head = new GitRunner(workshop.WorktreePath).Run("rev-parse", "HEAD").Output;
-        var cases = Evaluate(ReqFile.Load(workshop.ReqPath), VerifyResults.Load(workshop), head);
+        IReadOnlyList<CaseVerification> cases;
+        try
+        {
+            cases = Evaluate(ReqFile.Load(workshop.ReqPath), VerifyResults.Load(workshop), head);
+        }
+        catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException
+                                               or System.Text.Json.JsonException)
+        {
+            return Outcome.Error($"Cannot read the req file or {VerifyResults.FileName} of this workshop: {exception.Message}");
+        }
         var summary = Summarize(cases);
         var message = new StringBuilder(string.Create(CultureInfo.InvariantCulture,
             $"{summary.Ok}/{summary.Total} cases verified at HEAD {Short(head)}."));

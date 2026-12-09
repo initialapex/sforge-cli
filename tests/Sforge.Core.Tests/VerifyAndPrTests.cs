@@ -174,6 +174,26 @@ public sealed class VerifyAndPrTests : IDisposable
     }
 
     [Fact]
+    public void ACaseMadeManualAfterASessionPassedIt_NeedsTheDeveloper()
+    {
+        Record("panel.rows", "PASS");
+        var req = new Workshop(_worktree).ReqPath;
+        File.WriteAllText(req, File.ReadAllText(req).Replace("### panel.rows\n- level: auto", "### panel.rows\n- level: manual"));
+
+        var outcome = VerifyList.Run(_worktree);
+
+        var view = (VerifyListView)outcome.Data!;
+        var rows = view.Cases.Single(c => c.Id == "panel.rows");
+        Assert.False(rows.Ok);
+        Assert.Equal("manual", rows.Level);
+        Assert.Equal("'panel.rows' is manual and needs the developer's confirmation.", rows.Problem);
+        Assert.Equal(1, view.Summary.NeedsDeveloper);
+        Assert.Equal(view.Summary.Total,
+            view.Summary.Ok + view.Summary.Unverified + view.Summary.Failed + view.Summary.Outdated + view.Summary.NeedsDeveloper);
+        Assert.Contains(rows.Problem!, PrCommands.Check(_worktree).Message);
+    }
+
+    [Fact]
     public void ThePrBody_HasWhyVerificationAndMarkedGaps()
     {
         Record("panel.rows", "PASS");

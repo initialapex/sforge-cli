@@ -105,7 +105,10 @@ public static partial class TaskArchive
     /// <summary>A req decision and its source; the source links only when <c>Problem</c> is null.</summary>
     private sealed record SourcedDecision(ReqEntry Entry, ReqSource? Source);
 
-    /// <summary>The req file; a broken frontmatter leaves an empty one, since the archive must still be written.</summary>
+    /// <summary>
+    /// The req file. A frontmatter that is not closed makes the whole text the body, so its sections still reach the
+    /// archive, which must be written anyway.
+    /// </summary>
     private static ReqFile ParseReq(string req)
     {
         try
@@ -114,7 +117,7 @@ public static partial class TaskArchive
         }
         catch (InvalidDataException)
         {
-            return ReqFile.Parse(string.Empty);
+            return ReqFile.Parse("\n" + req);
         }
     }
 
@@ -330,7 +333,7 @@ public static partial class TaskArchive
             foreach (var decision in decisions)
             {
                 text.Append("| ").Append(Cell(DecisionText(decision.Entry)))
-                    .Append(" | ").Append(Cell(decision.Entry.Field("by") ?? string.Empty))
+                    .Append(" | ").Append(Cell(decision.Entry.Field("by") ?? "developer"))
                     .Append(" | ").Append(SourceCell(decision.Source, meetings)).Append(" |\n");
             }
 

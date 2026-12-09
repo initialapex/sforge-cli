@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Sforge.Core.Meeting;
 
@@ -59,23 +60,52 @@ public static partial class ReqSources
     public static ReqSource? Of(ReqEntry entry, ThreadMessageLookup threads) =>
         entry.Field(Field) is { } text ? Resolve(text, threads) : null;
 
-    /// <summary>The lookup over the threads of <paramref name="workshop"/>; each thread is read once.</summary>
+    /// <summary>
+    /// The lookup over the threads of <paramref name="workshop"/>; each thread is read once. A thread exists when its
+    /// folder holds thread.json. A line that cannot be read, such as one a sender is still appending, is skipped, so
+    /// a source problem never becomes a crash of check spec or req show.
+    /// </summary>
     public static ThreadMessageLookup For(Workshop workshop)
     {
-        var store = ThreadStore.Find(workshop.WorktreePath).Store;
+        var root = Path.Combine(workshop.LocalFolder, ThreadStore.FolderName);
         var cache = new Dictionary<string, IReadOnlySet<string>?>(StringComparer.Ordinal);
         return thread =>
         {
             if (!cache.TryGetValue(thread, out var ids))
             {
-                ids = store?.LoadInfo(thread) is null
-                    ? null
-                    : store.Messages(thread).Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
+                var folder = Path.Combine(root, thread);
+                ids = ThreadStore.IsSafeId(thread) && File.Exists(Path.Combine(folder, ThreadStore.InfoFile)) ? MessageIds(folder) : null;
                 cache[thread] = ids;
             }
 
             return ids;
         };
+    }
+
+    private static HashSet<string> MessageIds(string folder)
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var file in Directory.EnumerateFiles(folder, "*.jsonl"))
+        {
+            foreach (var line in File.ReadLines(file).Where(l => l.Trim().Length > 0))
+            {
+                try
+                {
+                    using var message = JsonDocument.Parse(line);
+                    if (message.RootElement.ValueKind == JsonValueKind.Object
+                        && message.RootElement.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String)
+                    {
+                        ids.Add(id.GetString()!);
+                    }
+                }
+                catch (JsonException)
+                {
+                    // Skipped: see For.
+                }
+            }
+        }
+
+        return ids;
     }
 
     /// <summary>A lookup for a req file outside any workshop: no thread exists.</summary>

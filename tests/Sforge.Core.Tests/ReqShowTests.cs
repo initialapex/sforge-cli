@@ -234,6 +234,32 @@ public sealed class ReqShowTests : IDisposable
     }
 
     [Fact]
+    public void CheckSpec_SkipsAThreadLineThatCannotBeRead()
+    {
+        // A sender may be in the middle of appending: the half line must not crash the gate.
+        var (thread, message) = ThreadWithOneMessage();
+        File.AppendAllText(Path.Combine(_workshop.ThreadFolder(thread), "lead.jsonl"), "{\"id\": \"2026120");
+
+        var outcome = CheckSpecWithDecisionSource($"{thread}#{message}");
+
+        Assert.True(outcome.ExitCode == ExitCodes.Ok, outcome.Message);
+    }
+
+    [Fact]
+    public void ReqShow_ReportsASourceWhoseThreadIsMissing()
+    {
+        var (_, message) = ThreadWithOneMessage();
+        WriteBody(Body($"20261208-0900-gone#{message}", $"20261208-0900-gone#{message}"));
+
+        var (code, json, error) = RunJson(Worktree, "req", "show");
+
+        Assert.True(code == ExitCodes.Ok, error);
+        var source = json!["data"]!["open"]![0]!["source"]!;
+        Assert.Equal("20261208-0900-gone", source["thread"]!.GetValue<string>());
+        Assert.Contains("20261208-0900-gone", source["problem"]!.GetValue<string>());
+    }
+
+    [Fact]
     [Trait("AC", "req-source.check-spec")]
     public void CheckSpec_ChecksTheSourcesOfOpenEntriesToo()
     {

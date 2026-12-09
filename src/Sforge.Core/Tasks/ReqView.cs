@@ -97,9 +97,9 @@ public static partial class ReqShow
         {
             req = ReqFile.Load(workshop.ReqPath);
         }
-        catch (InvalidDataException exception)
+        catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException)
         {
-            return Outcome.Error($"{workshop.ReqPath}: {exception.Message}");
+            return Outcome.Error($"Cannot read {workshop.ReqPath}: {exception.Message}");
         }
 
         var view = Build(req, workshop.ReqPath, ReqSources.For(workshop));
