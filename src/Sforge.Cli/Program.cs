@@ -95,8 +95,8 @@ public static class Program
                 return Write(TaskService.List(cwd), parsed, stdout, stderr);
             case "abandon":
                 return parsed.Positional.Count < 2
-                    ? UsageError(stderr, "abandon needs the task id: sforge abandon <id> [--yes]")
-                    : Write(TaskService.Abandon(cwd, parsed.Positional[1], parsed.Flag("yes")), parsed, stdout, stderr);
+                    ? UsageError(stderr, "abandon needs the task id: sforge abandon <id> [--reason \"...\"] [--yes]")
+                    : Write(TaskService.Abandon(cwd, parsed.Positional[1], parsed.Flag("yes"), parsed.Option("reason")), parsed, stdout, stderr);
             case "close":
                 return parsed.Positional.Count < 2
                     ? UsageError(stderr, "close needs the task id: sforge close <id>")
@@ -563,8 +563,8 @@ public static class Program
           start --type <type> --name <name> [--title <text>] [--version X.Y.Z]
                                                            Start a task: branch, worktree, req file
           list                                             List unfinished workshops
-          abandon <id> [--yes]                             Delete a task that will not be merged
-          close <id>                                       Clean up a task that is merged
+          abandon <id> [--reason "..."] [--yes]            Delete a task that will not be merged (archived with a reason)
+          close <id>                                       Archive a merged task, then clean it up
           state set <idle|running|waiting>                 Set the agent state of this session in this workshop
           phase set <phase>                                Set the phase in the req file of this workshop
           check spec                                       Run the spec gate on this workshop's req file

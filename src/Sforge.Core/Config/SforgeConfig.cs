@@ -40,6 +40,12 @@ public sealed class SforgeConfig
     public string? TestCommand { get; set; }
 
     /// <summary>
+    /// archive-root: the folder that holds the task archives, relative to the main checkout or absolute, with
+    /// <c>%NAME%</c> environment variables. Empty: <c>.sforge/archive</c> in the main checkout.
+    /// </summary>
+    public string? ArchiveRoot { get; set; }
+
+    /// <summary>
     /// Globs (relative to the repository root; <c>**</c>, <c>*</c>, <c>?</c>; a folder covers its files) of the test
     /// code that the test lock reads. Empty: C# files of test projects, and path segments containing "test"
     /// outside every project folder (<see cref="Locking.TestScope"/>).

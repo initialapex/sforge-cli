@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Sforge.Core.Archive;
 using Sforge.Core.Config;
 using Sforge.Core.Git;
 using Sforge.Core.Repo;
@@ -182,7 +183,7 @@ public static partial class TaskService
     /// Deletes a task that will not be merged (W-07a). Without <paramref name="confirmed"/> it only
     /// reports the commits that would be lost, so the developer can decide.
     /// </summary>
-    public static Outcome Abandon(string directory, string id, bool confirmed)
+    public static Outcome Abandon(string directory, string id, bool confirmed, string? reason = null)
     {
         var found = FindOne(directory, id, out var mainRoot, out var workshop);
         if (found is not null)
@@ -193,23 +194,42 @@ public static partial class TaskService
         var config = SforgeConfig.Locate(mainRoot!);
         var git = new GitRunner(mainRoot!);
         var lost = UnmergedCommits(git, config, workshop!.Branch);
+        var keep = string.IsNullOrWhiteSpace(reason)
+            ? "Without --reason nothing is kept."
+            : $"With the reason, the task is archived in {Path.Combine(TaskArchive.RootFor(config, mainRoot!), workshop.Id)} first.";
         if (!confirmed)
         {
             var list = lost.Count == 0 ? "no commits" : $"{lost.Count} commit(s):\n  " + string.Join("\n  ", lost);
             return Outcome.NeedsConfirmation(
                 $"Abandoning {workshop.Id} deletes the worktree {workshop.Path} and the branch {workshop.Branch} with {list}\n" +
-                "Ask the developer; run again with --yes to delete.",
+                keep + "\nAsk the developer; run again with --yes to delete.",
                 new { id = workshop.Id, branch = workshop.Branch, worktree = workshop.Path, lostCommits = lost });
+        }
+
+        // abandon-reason (ROLE-09): a reason keeps the record; without one nothing is kept.
+        var archived = string.Empty;
+        if (!string.IsNullOrWhiteSpace(reason))
+        {
+            var archive = TaskArchive.Write(mainRoot!, config, workshop, ArchiveStatus.Abandoned, reason, null, DateTimeOffset.Now);
+            if (archive.ExitCode != ExitCodes.Ok)
+            {
+                return archive;
+            }
+
+            archived = " " + archive.Message;
         }
 
         git.Run("worktree", "remove", "--force", workshop.Path);
         git.Run("branch", "-D", workshop.Branch);
-        return Outcome.Ok($"Abandoned {workshop.Id}: removed {workshop.Path} and the branch {workshop.Branch}.",
+        return Outcome.Ok($"Abandoned {workshop.Id}: removed {workshop.Path} and the branch {workshop.Branch}.{archived}",
             new { id = workshop.Id, branch = workshop.Branch, lostCommits = lost });
     }
 
-    /// <summary>Removes the worktree and branch of a task that is merged into the base branch (W-08b).</summary>
-    public static Outcome Close(string directory, string id)
+    /// <summary>
+    /// Archives a task that is merged into the base branch, then removes its worktree and branch (W-08b,
+    /// archive-scope). <paramref name="pullRequest"/> finds the PR link; without it, gh on a github repository.
+    /// </summary>
+    public static Outcome Close(string directory, string id, PullRequestUrlLookup? pullRequest = null)
     {
         var found = FindOne(directory, id, out var mainRoot, out var workshop);
         if (found is not null)
@@ -232,11 +252,22 @@ public static partial class TaskService
                 new { id = workshop.Id, unmergedCommits = lost });
         }
 
+        // archive-first: nothing is deleted until the archive is written. A release or hotfix workshop that release
+        // finish kept (it ran inside it) is closed here and archived as released.
+        var released = workshop.Branch.StartsWith("release/", StringComparison.Ordinal) || workshop.Branch.StartsWith("hotfix/", StringComparison.Ordinal);
+        var lookup = pullRequest ?? (config.Platform == "github" ? Release.GitHubPullRequests.MergedUrl : null);
+        var archive = TaskArchive.Write(mainRoot!, config, workshop, released ? ArchiveStatus.Released : ArchiveStatus.Merged, null,
+            TaskArchive.PullRequestOf(lookup, mainRoot!, workshop.Branch), DateTimeOffset.Now);
+        if (archive.ExitCode != ExitCodes.Ok)
+        {
+            return archive;
+        }
+
         // The merge is verified above, so a forced branch delete loses nothing.
         git.Run("worktree", "remove", "--force", workshop.Path);
         git.Run("branch", "-D", workshop.Branch);
-        return Outcome.Ok($"Closed {workshop.Id}: removed {workshop.Path} and the branch {workshop.Branch}.",
-            new { id = workshop.Id, branch = workshop.Branch });
+        return Outcome.Ok($"Closed {workshop.Id}: removed {workshop.Path} and the branch {workshop.Branch}. {archive.Message}",
+            new { id = workshop.Id, branch = workshop.Branch, archive = archive.Data });
     }
 
     private static Outcome? FindOne(string directory, string id, out string? mainRoot, out WorkshopInfo? workshop)

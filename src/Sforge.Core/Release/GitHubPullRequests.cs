@@ -16,7 +16,35 @@ internal static class GitHubPullRequests
     /// The pull requests merged into <paramref name="baseBranch"/>, keyed by merge commit sha, or null when gh cannot
     /// answer (not installed, not signed in, offline): the CHANGELOG then falls back to the branch commits.
     /// </summary>
-    public static IReadOnlyDictionary<string, MergedPullRequest>? Merged(string repositoryRoot, string baseBranch)
+    public static IReadOnlyDictionary<string, MergedPullRequest>? Merged(string repositoryRoot, string baseBranch) =>
+        Gh(repositoryRoot, "pr", "list", "--state", "merged", "--base", baseBranch, "--limit", Limit, "--json", "number,title,mergeCommit")
+            is { } output ? Parse(output) : null;
+
+    /// <summary>archive-pr: the URL of the merged pull request of <paramref name="branch"/>, or null.</summary>
+    public static string? MergedUrl(string repositoryRoot, string branch)
+    {
+        if (Gh(repositoryRoot, "pr", "list", "--head", branch, "--state", "merged", "--json", "url") is not { } output)
+        {
+            return null;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(output);
+            return document.RootElement.ValueKind == JsonValueKind.Array
+                && document.RootElement.EnumerateArray().FirstOrDefault() is { ValueKind: JsonValueKind.Object } first
+                && first.TryGetProperty("url", out var url)
+                    ? url.GetString()
+                    : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The output of gh, or null when it cannot answer (not installed, not signed in, offline, timed out).</summary>
+    private static string? Gh(string repositoryRoot, params string[] arguments)
     {
         var info = new ProcessStartInfo("gh")
         {
@@ -26,12 +54,11 @@ internal static class GitHubPullRequests
             UseShellExecute = false,
             CreateNoWindow = true,
         };
-        foreach (var argument in new[] { "pr", "list", "--state", "merged", "--base", baseBranch, "--limit", Limit, "--json", "number,title,mergeCommit" })
+        foreach (var argument in arguments)
         {
             info.ArgumentList.Add(argument);
         }
 
-        string output;
         try
         {
             using var process = Process.Start(info);
@@ -48,19 +75,12 @@ internal static class GitHubPullRequests
                 return null;
             }
 
-            if (process.ExitCode != 0)
-            {
-                return null;
-            }
-
-            output = stdout.GetAwaiter().GetResult();
+            return process.ExitCode == 0 ? stdout.GetAwaiter().GetResult() : null;
         }
         catch (Win32Exception)
         {
             return null;
         }
-
-        return Parse(output);
     }
 
     /// <summary>Reads gh's JSON; pull requests without a merge commit are skipped.</summary>
