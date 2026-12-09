@@ -57,6 +57,12 @@ public static class LessonStore
             : overridden;
     }
 
+    public static string RootFor(string? overridden, string userProfile) => throw new NotImplementedException();
+
+    public static IReadOnlyList<string> LegacyRoots(string localAppData) => throw new NotImplementedException();
+
+    public static void MigrateLegacy(string root, IEnumerable<string> legacyRoots) => throw new NotImplementedException();
+
     /// <summary>The main checkout's folder name and 8 hex digits of its full path, shared by every worktree.</summary>
     public static string RepoKey(string mainRoot)
     {
