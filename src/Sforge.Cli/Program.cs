@@ -144,10 +144,19 @@ public static class Program
                     _ => UsageError(stderr, "Usage: sforge lock check [--staged|--head] [--base <ref>] [--message-file <file>] | lock list"),
                 };
             case "verify":
-                return parsed.Positional.ElementAtOrDefault(1) == "record" && parsed.Positional.Count >= 4
-                    ? Write(VerifyResults.Record(cwd, parsed.Positional[2], parsed.Positional[3], parsed.Option("by"),
-                        parsed.Option("evidence"), parsed.Option("note"), DateTimeOffset.Now), parsed, stdout, stderr)
-                    : UsageError(stderr, "Usage: sforge verify record <case id> <PASS|PASS+NOTES|FAIL|INCONCLUSIVE> [--evidence <path>] [--note \"...\"] [--by developer|verifier|session]");
+                return parsed.Positional.ElementAtOrDefault(1) switch
+                {
+                    "record" when parsed.Positional.Count >= 4 => Write(VerifyResults.Record(cwd, parsed.Positional[2], parsed.Positional[3],
+                        parsed.Option("by"), parsed.Option("evidence"), parsed.Option("note"), DateTimeOffset.Now), parsed, stdout, stderr),
+                    "list" => Write(VerifyList.Run(cwd), parsed, stdout, stderr),
+                    _ => UsageError(stderr,
+                        "Usage: sforge verify record <case id> <PASS|PASS+NOTES|FAIL|INCONCLUSIVE> [--evidence <path>] [--note \"...\"] [--by developer|verifier|session]\n" +
+                        "       sforge verify list"),
+                };
+            case "req":
+                return parsed.Positional.ElementAtOrDefault(1) == "show"
+                    ? Write(ReqShow.Run(cwd), parsed, stdout, stderr)
+                    : UsageError(stderr, "Usage: sforge req show");
             case "lessons":
                 return RunLessons(parsed, cwd, stdout, stderr);
             case "pr":
@@ -587,6 +596,7 @@ public static class Program
           state set <idle|running|waiting>                 Set the agent state of this session in this workshop
           phase set <phase>                                Set the phase in the req file of this workshop
           check spec                                       Run the spec gate on this workshop's req file
+          req show                                         This workshop's req file: Goal, Decisions, Acceptance, Open, Progress
           check automation-id [--base <ref>] [--all]      WPF controls need an AutomationId (changed lines only)
           lint playbooks [--plugin <folder>]               Check the forge playbooks of the sforge plugin
           target                                           Check, run, and commit the target tests (starts the lock)
@@ -594,6 +604,7 @@ public static class Program
                                                            Compare locked tests with the target commit
           verify record <case> <result> [--evidence <path>] [--note "..."] [--by developer|verifier|session]
                                                            Record a verification result for HEAD (--by: who verified; session by default)
+          verify list                                      Every acceptance case with its newest result and whether it covers HEAD
           lessons add --kind <slug> --scope <project|sforge> --what "..." [--where "..."] [--fix "..."]
                                                            Record a correction (kept on this machine only)
           lessons list [--task <id>]                       This repository's corrections by kind; repeated kinds marked

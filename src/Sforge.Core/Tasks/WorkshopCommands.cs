@@ -48,7 +48,7 @@ public static class WorkshopCommands
             return NotInWorkshop(directory);
         }
 
-        var problems = SpecCheck.Run(ReqFile.Load(workshop.ReqPath));
+        var problems = SpecCheck.Run(ReqFile.Load(workshop.ReqPath), ReqSources.For(workshop));
         return problems.Count == 0
             ? Outcome.Ok("The spec passes the gate.", new { problems })
             : Outcome.Error("The spec does not pass the gate:\n- " + string.Join("\n- ", problems), new { problems });
