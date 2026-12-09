@@ -31,6 +31,7 @@ public static partial class SpecCheck
         foreach (var entry in open?.Entries ?? [])
         {
             problems.Add($"Open question '{entry.Name}' is not answered: ask the developer, then move the answer to Decisions.");
+            AddSourceProblem(problems, $"Open question '{entry.Name}'", entry, threads);
         }
 
         foreach (var entry in ReqDocument.Section(req.Body, "Decisions")?.Entries ?? [])
@@ -39,6 +40,8 @@ public static partial class SpecCheck
             {
                 problems.Add($"Decision '{entry.Name}' needs both '- decision:' and '- why:'.");
             }
+
+            AddSourceProblem(problems, $"Decision '{entry.Name}'", entry, threads);
         }
 
         var cases = ReqDocument.Section(req.Body, "Acceptance")?.Entries ?? [];
@@ -83,5 +86,13 @@ public static partial class SpecCheck
         }
 
         return problems;
+    }
+
+    private static void AddSourceProblem(List<string> problems, string label, ReqEntry entry, ThreadMessageLookup threads)
+    {
+        if (ReqSources.Of(entry, threads) is { Problem: { } problem })
+        {
+            problems.Add($"{label} has a broken '- source:': {problem}");
+        }
     }
 }
