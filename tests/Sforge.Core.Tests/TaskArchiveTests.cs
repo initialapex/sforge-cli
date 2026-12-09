@@ -34,8 +34,8 @@ public sealed class TaskArchiveTests : IDisposable
         new([to], kind, replyTo, refs, null, body);
 
     /// <summary>
-    /// A design thread: the lead asks, ui-ux proposes with a mockup, asks for a decision, the lead answers, and
-    /// closes the thread. Returns the thread id.
+    /// A design thread: the lead asks, ui-ux proposes with a mockup, asks for a decision, the lead relays the developer's
+    /// answer, and closes the thread. Returns the thread id.
     /// </summary>
     private string DesignThread()
     {
@@ -52,7 +52,7 @@ public sealed class TaskArchiveTests : IDisposable
         ThreadCommands.Post(Worktree, thread, To("lead", MessageKinds.Proposal, "Mockup v1: one column.", null, ".sforge/scratch/settings-v1.html"), UiUx, Now.AddMinutes(2));
         ThreadCommands.Post(Worktree, thread, To("lead", MessageKinds.DecisionRequest, "Tabs or one long page?"), UiUx, Now.AddMinutes(3));
         var request = store.Messages(thread).Single(m => m.Kind == MessageKinds.DecisionRequest).Id;
-        ThreadCommands.Post(Worktree, thread, To("ui-ux", MessageKinds.Answer, "The developer chose one long page.", request), Lead, Now.AddMinutes(4));
+        ThreadCommands.Post(Worktree, thread, new PostInput(["ui-ux"], MessageKinds.Answer, request, [], Participants.Developer, "The developer chose one long page."), Lead, Now.AddMinutes(4));
         ThreadCommands.Close(Worktree, thread, "Mockup v1, one long page", Lead, Now.AddMinutes(5));
         return thread;
     }
@@ -64,6 +64,7 @@ public sealed class TaskArchiveTests : IDisposable
         _repo.Git.Run("merge", "-q", "--no-ff", "-m", "merge", Branch);
     }
 
+    /// <summary>Sets archiveRoot in the main checkout's .sforge.json; call after <see cref="Merge"/> checks out develop.</summary>
     private void SetArchiveRoot(string value)
     {
         var path = Path.Combine(_repo.Root, ".sforge.json");
@@ -148,8 +149,8 @@ public sealed class TaskArchiveTests : IDisposable
     [Trait("AC", "archive.root-setting")]
     public void ARelativeArchiveRoot_IsTakenFromTheMainCheckout()
     {
-        SetArchiveRoot("../records");
         Merge();
+        SetArchiveRoot("../records");
 
         TaskService.Close(_repo.Root, Id, (_, _) => null);
 
@@ -165,8 +166,8 @@ public sealed class TaskArchiveTests : IDisposable
         Environment.SetEnvironmentVariable("SFORGE_TEST_ARCHIVE", folder);
         try
         {
-            SetArchiveRoot("%SFORGE_TEST_ARCHIVE%/sforge");
             Merge();
+            SetArchiveRoot("%SFORGE_TEST_ARCHIVE%/sforge");
 
             TaskService.Close(_repo.Root, Id, (_, _) => null);
 
@@ -215,8 +216,8 @@ public sealed class TaskArchiveTests : IDisposable
     {
         var blocked = Path.Combine(Path.GetDirectoryName(_repo.Root)!, "blocked");
         File.WriteAllText(blocked, "a file, not a folder");
-        SetArchiveRoot("../blocked");
         Merge();
+        SetArchiveRoot("../blocked");
 
         var outcome = TaskService.Close(_repo.Root, Id, (_, _) => null);
 
