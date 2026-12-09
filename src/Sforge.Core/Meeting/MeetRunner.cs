@@ -30,7 +30,8 @@ public interface IRoleBackend
     TurnResult RunTurn(RoleTurn turn);
 }
 
-public sealed record MeetOptions(TimeSpan TurnTimeout, decimal? MaxCost);
+/// <param name="Sforge">The sforge executable the roles call; null when the caller is not sforge itself (a test host).</param>
+public sealed record MeetOptions(TimeSpan TurnTimeout, decimal? MaxCost, string? Sforge = null);
 
 /// <summary>One wake of <c>meet run</c>, as its summary reports it.</summary>
 public sealed record Delivery(string Role, IReadOnlyList<string> Messages, string? SessionId, string End, decimal? Cost);
@@ -62,8 +63,11 @@ public static class MeetRunner
     public const int MessageLimit = 60;
 
     /// <summary>The sentence that wakes a role; plain text, so no quoting can break a background start.</summary>
-    public static string WakeSentence(string threadId) =>
+    public static string WakeSentence(string threadId, string sforge = "sforge") =>
         $"New messages for you in thread {threadId}: run sforge thread read {threadId} --new";
+
+    /// <summary>How a role types <paramref name="executable"/> in its shell.</summary>
+    public static string CommandOf(string executable) => throw new NotImplementedException();
 
     /// <summary>Seconds between two looks at a background session's state file.</summary>
     internal static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(2);
