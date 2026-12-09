@@ -13,6 +13,8 @@
 - Keep the lessons store under `%USERPROFILE%\.sforge` so the desktop app and a terminal share it (#11)
 - Give roles the absolute sforge command, and fail a turn that never read its messages (#12)
 - `release plan` and `release start` find the last release tagged on the main branch (#13)
+- `close`, `abandon`, and `release finish` stop the task's background role sessions before removing its worktree, which Windows refused while a role session ran in it; a folder that still cannot be removed keeps the branch and names the commands that finish the cleanup
+- `meet run --max-cost` runs the roles headless, because background sessions report no cost and the limit never held; an unknown cost stays empty in the meeting record
 
 ## v0.1.0 (2026-12-08)
 
