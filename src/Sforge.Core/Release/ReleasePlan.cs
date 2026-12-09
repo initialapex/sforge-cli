@@ -78,7 +78,7 @@ public static partial class ReleasePlan
         var develop = git.RemoteBranchExists(config.Remote, config.BaseBranch) ? $"{config.Remote}/{config.BaseBranch}" : config.BaseBranch;
         var tags = git.Run("tag", "--merged", develop, "--list", "v*", "--sort=-v:refname").Output
             .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(t => t.Trim()).ToList();
-        var lastTag = tags.FirstOrDefault(t => FinalTag().IsMatch(t));
+        var lastTag = LastRelease(git, config);
         var range = lastTag is null ? develop : $"{lastTag}..{develop}";
 
         var changes = Changes(git, range, config, pullRequests ?? DefaultLookup(config));
@@ -130,6 +130,24 @@ public static partial class ReleasePlan
             .Where(m => m.Success)
             .Select(m => int.Parse(m.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture))
             .DefaultIfEmpty(0).Max() + 1;
+    }
+
+    /// <summary>
+    /// last-release-tag: the highest final tag <c>vX.Y.Z</c> merged into the main branch or the base branch (the remote
+    /// ones when they exist), or into <paramref name="head"/>. Git Flow tags a release on main's merge commit, which the
+    /// base branch never contains: it gets the release branch merged back.
+    /// </summary>
+    internal static string? LastRelease(GitRunner git, SforgeConfig config, string? head = null)
+    {
+        string Line(string branch) => git.RemoteBranchExists(config.Remote, branch) ? $"{config.Remote}/{branch}" : branch;
+        var lines = new[] { Line(config.MainBranch), Line(config.BaseBranch), head }.OfType<string>().Distinct(StringComparer.Ordinal);
+        return lines
+            .SelectMany(line => git.TryRun("tag", "--merged", line, "--list", "v*").Output
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(t => t.Trim()))
+            .Where(t => FinalTag().IsMatch(t))
+            .Distinct(StringComparer.Ordinal)
+            .OrderByDescending(Parse)
+            .FirstOrDefault();
     }
 
     private static (int, int, int) Parse(string tag)
