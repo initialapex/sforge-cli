@@ -176,6 +176,20 @@ public sealed class ReleaseServiceTests : IDisposable
     }
 
     [Fact]
+    public void Finish_StopsTheBackgroundRoleSessionsOfTheWorkshop()
+    {
+        ReleaseService.Start(_repo.Root, "1.1.0", Now);
+        RoleSessionCleanupTests.WriteRoleSessions(Worktree);
+        var claude = new RoleSessionCleanupTests.StopRecorder();
+
+        var outcome = ReleaseService.Finish(_repo.Root, confirmed: true, claude);
+
+        Assert.True(outcome.ExitCode == ExitCodes.Ok, outcome.Message);
+        Assert.Equal(["stop", "6e0661c9"], Assert.Single(claude.Calls).Arguments);
+        Assert.False(Directory.Exists(Worktree));
+    }
+
+    [Fact]
     public void AHotfix_FinishesTheSameWay()
     {
         ReleaseService.Start(_repo.Root, "1.1.0", Now);

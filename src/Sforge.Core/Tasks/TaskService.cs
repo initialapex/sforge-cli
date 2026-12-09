@@ -183,7 +183,7 @@ public static partial class TaskService
     /// Deletes a task that will not be merged (W-07a). Without <paramref name="confirmed"/> it only
     /// reports the commits that would be lost, so the developer can decide.
     /// </summary>
-    public static Outcome Abandon(string directory, string id, bool confirmed, string? reason = null)
+    public static Outcome Abandon(string directory, string id, bool confirmed, string? reason = null, Meeting.IProcessRunner? claude = null)
     {
         var found = FindOne(directory, id, out var mainRoot, out var workshop);
         if (found is not null)
@@ -229,7 +229,7 @@ public static partial class TaskService
     /// Archives a task that is merged into the base branch, then removes its worktree and branch (W-08b,
     /// archive-scope). <paramref name="pullRequest"/> finds the PR link; without it, gh on a github repository.
     /// </summary>
-    public static Outcome Close(string directory, string id, PullRequestUrlLookup? pullRequest = null)
+    public static Outcome Close(string directory, string id, PullRequestUrlLookup? pullRequest = null, Meeting.IProcessRunner? claude = null)
     {
         var found = FindOne(directory, id, out var mainRoot, out var workshop);
         if (found is not null)

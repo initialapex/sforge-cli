@@ -168,7 +168,7 @@ public static partial class ReleaseService
     }
 
     /// <summary>Lists, or with <paramref name="confirmed"/> runs, the class A actions that finish a release or hotfix.</summary>
-    public static Outcome Finish(string directory, bool confirmed)
+    public static Outcome Finish(string directory, bool confirmed, Meeting.IProcessRunner? claude = null)
     {
         var location = RepoLocation.Find(directory);
         if (location is null)

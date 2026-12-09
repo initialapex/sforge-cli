@@ -131,6 +131,18 @@ public sealed class TaskArchiveTests : IDisposable
     }
 
     [Fact]
+    public void AThreadWithoutRecordedCosts_LeavesTheCostEmpty()
+    {
+        // Background role sessions do not report their cost: unknown is not zero (rc1 finding).
+        var thread = DesignThread();
+        Merge();
+
+        TaskService.Close(_repo.Root, Id, (_, _) => null);
+
+        Assert.Contains("\ncost: \n", Read(Archive, "meetings", thread + ".md"));
+    }
+
+    [Fact]
     public void TheDecisionRequests_NameTheDeveloperWhoseAnswerTheLeadRelayed()
     {
         var thread = DesignThread();

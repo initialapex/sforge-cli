@@ -452,3 +452,9 @@ public sealed class HeadlessBackend(IProcessRunner runner, string sforgePath, st
         }
     }
 }
+
+/// <summary>Which backend runs the roles of a meet run.</summary>
+public static class MeetBackends
+{
+    public static (string? Backend, string? Error) Choose(string? requested, decimal? maxCost) => throw new NotImplementedException();
+}
