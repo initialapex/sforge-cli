@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using Sforge.Core.Archive;
 using Sforge.Core.Config;
 using Sforge.Core.Git;
 using Sforge.Core.Repo;
@@ -87,7 +88,7 @@ public static partial class ReleaseService
             }
         }
 
-        var changes = ReleasePlan.Changes(task, LastRelease(task, config) is { } last ? $"{last}..HEAD" : "HEAD", config,
+        var changes = ReleasePlan.Changes(task, ReleasePlan.LastRelease(task, config, "HEAD") is { } last ? $"{last}..HEAD" : "HEAD", config,
             pullRequests ?? ReleasePlan.DefaultLookup(config));
         var section = ReleasePlan.Changelog(version, DateOnly.FromDateTime(now.Date), changes.Entries);
         var changelogPath = Path.Combine(worktree, config.Changelog);
@@ -105,7 +106,6 @@ public static partial class ReleaseService
             .Replace("type: chore", "type: release")
             .Replace("phase: spec", "phase: verify")
             .Replace("## Goal\n\n", $"## Goal\n\nRelease v{version}: verify every case of the feature map, fix only what blocks the release, then finish.\n"));
-        StateFile.Write(workshop.StatePath, AgentState.Idle, now);
 
         // Warn, never block: the version source and the copied generator scripts.
         var versioning = Sforge.Core.Versioning.VersionCheck.Inspect(worktree, config, scriptsFolder ?? Sforge.Core.Versioning.VersionCheck.DefaultScriptsFolder(),
@@ -168,7 +168,7 @@ public static partial class ReleaseService
     }
 
     /// <summary>Lists, or with <paramref name="confirmed"/> runs, the class A actions that finish a release or hotfix.</summary>
-    public static Outcome Finish(string directory, bool confirmed)
+    public static Outcome Finish(string directory, bool confirmed, Meeting.IProcessRunner? claude = null)
     {
         var location = RepoLocation.Find(directory);
         if (location is null)
@@ -275,22 +275,41 @@ public static partial class ReleaseService
         // the workshop, keep it whole for sforge close; the release itself is done by now.
         var done = $"Released {tag}:\n- " + string.Join("\n- ", steps.Take(steps.Count - 1));
         var id = ReqFile.Load(workshop.ReqPath).Id;
+
+        // archive-release: the req file and the threads go with the worktree, so archive them first.
+        var archive = string.Empty;
+        var info = TaskService.FindWorkshops(root).FirstOrDefault(w => RepoLocation.PathsEqual(w.Path, workshop.WorktreePath));
+        if (info is not null)
+        {
+            var archived = TaskArchive.Write(root, config, info, ArchiveStatus.Released, null, null, DateTimeOffset.Now);
+            if (archived.ExitCode != ExitCodes.Ok)
+            {
+                return Outcome.Ok($"{done}\n{archived.Message}\nThe workshop was kept. After that, from {root} run: sforge close {id}",
+                    new { tag, steps, cleanup = $"sforge close {id}" });
+            }
+
+            archive = "\n" + archived.Message;
+            done += archive;
+        }
+
         if (IsInside(location.WorktreeTop, workshop.WorktreePath))
         {
             return Outcome.Ok($"{done}\nThe workshop was kept because this command ran inside it. From the main checkout ({root}), run: sforge close {id}",
                 new { tag, steps, cleanup = $"sforge close {id}" });
         }
 
+        // A role's background session runs in the workshop folder: stop it first (rc1).
+        Meeting.RoleSessions.StopBackground(workshop.WorktreePath, root, claude ?? new Meeting.ProcessRunner());
         var removed = git.TryRun("worktree", "remove", "--force", workshop.WorktreePath);
         if (!removed.Success)
         {
-            return Outcome.Ok($"{done}\nRemoving the workshop failed ({removed.StdErr.Trim()}). Close what uses it, then from {root} run:\n" +
-                $"  git worktree remove --force \"{workshop.WorktreePath}\"\n  git branch -D {branch}",
+            return Outcome.Ok($"{done}\nRemoving the workshop failed ({removed.StdErr.Trim()}). Close what uses the folder, delete it, then from {root} run:\n" +
+                $"  git worktree prune\n  git branch -D {branch}",
                 new { tag, steps });
         }
 
         git.Run("branch", "-D", branch);
-        return Outcome.Ok($"Released {tag}:\n- " + string.Join("\n- ", steps), new { tag, steps });
+        return Outcome.Ok($"Released {tag}:\n- " + string.Join("\n- ", steps) + archive, new { tag, steps });
     }
 
     /// <summary>Merges <paramref name="source"/> into <paramref name="target"/> where target is checked out, or in a temporary worktree.</summary>
@@ -355,11 +374,6 @@ public static partial class ReleaseService
             git.TryRun("worktree", "remove", "--force", temp);
         }
     }
-
-    private static string? LastRelease(GitRunner git, SforgeConfig config) =>
-        git.TryRun("tag", "--merged", "HEAD", "--list", "v*", "--sort=-v:refname").Output
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(t => t.Trim())
-            .FirstOrDefault(t => Regex.IsMatch(t, @"^v\d+\.\d+\.\d+$"));
 
     private static bool IsInside(string path, string folder)
     {

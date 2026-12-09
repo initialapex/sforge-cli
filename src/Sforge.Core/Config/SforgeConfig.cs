@@ -40,6 +40,12 @@ public sealed class SforgeConfig
     public string? TestCommand { get; set; }
 
     /// <summary>
+    /// archive-root: the folder that holds the task archives, relative to the main checkout or absolute, with
+    /// <c>%NAME%</c> environment variables. Empty: <c>.sforge/archive</c> in the main checkout.
+    /// </summary>
+    public string? ArchiveRoot { get; set; }
+
+    /// <summary>
     /// Globs (relative to the repository root; <c>**</c>, <c>*</c>, <c>?</c>; a folder covers its files) of the test
     /// code that the test lock reads. Empty: C# files of test projects, and path segments containing "test"
     /// outside every project folder (<see cref="Locking.TestScope"/>).
@@ -61,6 +67,9 @@ public sealed class SforgeConfig
 
     /// <summary>The changelog the release flow writes the new section into.</summary>
     public string Changelog { get; set; } = "CHANGELOG.md";
+
+    /// <summary>Meeting roles: who may be invited without asking, and the project's role definitions (roles-config).</summary>
+    public Meeting.RolesSettings? Roles { get; set; }
 
     /// <summary>Branches that need developer confirmation before a push (T0-2, W-07b).</summary>
     [JsonIgnore]

@@ -201,4 +201,51 @@ public sealed class ReleasePlanTests : IDisposable
         fresh.SetUpSforge();
         Assert.Contains("Recommended: v0.1.0", ReleasePlan.Run(fresh.Root, null, Today).Message);
     }
+
+    /// <summary>
+    /// Releases v1.3.0 the Git Flow way: release/v1.3.0 from develop, merged into main and tagged there, then merged
+    /// back into develop, so develop never contains the tagged commit.
+    /// </summary>
+    private void ReleaseOnMain(string version)
+    {
+        Branch($"release/v{version}", "develop", $"chore(release): v{version}");
+        _repo.Git.Run("checkout", "-q", "main");
+        _repo.Git.Run("merge", "-q", "--no-ff", "-m", $"Merge branch 'release/v{version}'", $"release/v{version}");
+        _repo.Git.Run("tag", "-a", $"v{version}", "-m", $"Release v{version}");
+        _repo.Git.Run("checkout", "-q", "develop");
+        _repo.Git.Run("merge", "-q", "--no-ff", "-m", $"Merge branch 'release/v{version}' into develop", $"release/v{version}");
+    }
+
+    [Fact]
+    [Trait("AC", "release.last-tag-on-main")]
+    public void Plan_CountsFromTheReleaseTaggedOnMain()
+    {
+        MergeTask("feat/export", "feat(export): CSV export");
+        ReleaseOnMain("1.3.0");
+        MergeTask("fix/crash", "fix(app): no crash on start");
+
+        var plan = Plan();
+
+        Assert.Contains("Last release: v1.3.0. Recommended: v1.3.1 ", plan.Message);
+        Assert.Contains("no crash on start", plan.Message);
+        Assert.DoesNotContain("CSV export", plan.Message);
+        Assert.Contains("Recommended: v1.3.1-alpha1 ", Plan("alpha").Message);
+    }
+
+    [Fact]
+    [Trait("AC", "release.last-tag-on-main")]
+    public void Start_WritesOnlyTheChangesSinceTheReleaseTaggedOnMain()
+    {
+        MergeTask("feat/export", "feat(export): CSV export");
+        ReleaseOnMain("1.3.0");
+        MergeTask("fix/crash", "fix(app): no crash on start");
+        _repo.Git.Run("checkout", "-q", "main");
+
+        var outcome = ReleaseService.Start(_repo.Root, "1.3.1", new DateTimeOffset(2026, 12, 6, 0, 0, 0, TimeSpan.Zero), pullRequests: NoLookup);
+
+        Assert.True(outcome.ExitCode == ExitCodes.Ok, outcome.Message);
+        var changelog = File.ReadAllText(Path.Combine(_repo.Root, ".claude", "worktrees", "20261206-release-v1-3-1", "CHANGELOG.md"));
+        Assert.Contains("no crash on start", changelog, StringComparison.Ordinal);
+        Assert.DoesNotContain("CSV export", changelog, StringComparison.Ordinal);
+    }
 }

@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Sforge.Core.Archive;
 using Sforge.Core.Config;
 using Sforge.Core.Git;
 using Sforge.Core.Repo;
@@ -100,7 +101,6 @@ public static partial class TaskService
         File.WriteAllText(Path.Combine(workshop.LocalFolder, ".gitignore"), "*\n");
         var title = string.IsNullOrWhiteSpace(options.Title) ? options.Name : options.Title.Trim();
         File.WriteAllText(workshop.ReqPath, ReqFile.CreateSkeleton(id, type, title, branch, baseRef, options.Now));
-        StateFile.Write(workshop.StatePath, AgentState.Idle, options.Now);
 
         // The playbook goes into Progress verbatim (T3-e); without the plugin folder, the skill runs progress init later.
         var progress = options.PluginRoot is null ? null : WorkshopCommands.InitProgress(workshop, options.PluginRoot);
@@ -160,7 +160,7 @@ public static partial class TaskService
                 if (inRoot && workshop.IsWorkshop)
                 {
                     var req = ReqFile.Load(workshop.ReqPath);
-                    var state = StateFile.TryLoad(workshop.StatePath);
+                    var sessions = SessionStates.LoadAll(workshop);
                     result.Add(new WorkshopInfo(
                         req.Id ?? Path.GetFileName(path),
                         req.Title ?? string.Empty,
@@ -168,8 +168,8 @@ public static partial class TaskService
                         req.Phase ?? string.Empty,
                         branch ?? req.Branch ?? string.Empty,
                         path,
-                        state?.State ?? "idle",
-                        state?.UpdatedAt));
+                        SessionStates.Aggregate(sessions),
+                        sessions.Count == 0 ? null : sessions.Max(s => s.UpdatedAt)));
                 }
 
                 path = null;
@@ -183,7 +183,7 @@ public static partial class TaskService
     /// Deletes a task that will not be merged (W-07a). Without <paramref name="confirmed"/> it only
     /// reports the commits that would be lost, so the developer can decide.
     /// </summary>
-    public static Outcome Abandon(string directory, string id, bool confirmed)
+    public static Outcome Abandon(string directory, string id, bool confirmed, string? reason = null, Meeting.IProcessRunner? claude = null)
     {
         var found = FindOne(directory, id, out var mainRoot, out var workshop);
         if (found is not null)
@@ -194,23 +194,68 @@ public static partial class TaskService
         var config = SforgeConfig.Locate(mainRoot!);
         var git = new GitRunner(mainRoot!);
         var lost = UnmergedCommits(git, config, workshop!.Branch);
+        var keep = string.IsNullOrWhiteSpace(reason)
+            ? "Without --reason nothing is kept."
+            : $"With the reason, the task is archived in {Path.Combine(TaskArchive.RootFor(config, mainRoot!), workshop.Id)} first.";
         if (!confirmed)
         {
             var list = lost.Count == 0 ? "no commits" : $"{lost.Count} commit(s):\n  " + string.Join("\n  ", lost);
             return Outcome.NeedsConfirmation(
                 $"Abandoning {workshop.Id} deletes the worktree {workshop.Path} and the branch {workshop.Branch} with {list}\n" +
-                "Ask the developer; run again with --yes to delete.",
+                keep + "\nAsk the developer; run again with --yes to delete.",
                 new { id = workshop.Id, branch = workshop.Branch, worktree = workshop.Path, lostCommits = lost });
         }
 
-        git.Run("worktree", "remove", "--force", workshop.Path);
-        git.Run("branch", "-D", workshop.Branch);
-        return Outcome.Ok($"Abandoned {workshop.Id}: removed {workshop.Path} and the branch {workshop.Branch}.",
+        // abandon-reason (ROLE-09): a reason keeps the record; without one nothing is kept.
+        var archived = string.Empty;
+        if (!string.IsNullOrWhiteSpace(reason))
+        {
+            var archive = TaskArchive.Write(mainRoot!, config, workshop, ArchiveStatus.Abandoned, reason, null, DateTimeOffset.Now);
+            if (archive.ExitCode != ExitCodes.Ok)
+            {
+                return archive;
+            }
+
+            archived = " " + archive.Message;
+        }
+
+        if (RemoveWorkshop(git, mainRoot!, workshop, claude, archived.Trim()) is { } failed)
+        {
+            return failed;
+        }
+
+        return Outcome.Ok($"Abandoned {workshop.Id}: removed {workshop.Path} and the branch {workshop.Branch}.{archived}",
             new { id = workshop.Id, branch = workshop.Branch, lostCommits = lost });
     }
 
-    /// <summary>Removes the worktree and branch of a task that is merged into the base branch (W-08b).</summary>
-    public static Outcome Close(string directory, string id)
+    /// <summary>
+    /// Stops the workshop's background role sessions, which run in its folder (Windows does not delete a folder
+    /// a process uses), then removes the worktree and the branch. An error outcome, keeping the branch, when the
+    /// folder cannot be removed.
+    /// </summary>
+    private static Outcome? RemoveWorkshop(GitRunner git, string mainRoot, WorkshopInfo workshop, Meeting.IProcessRunner? claude, string done)
+    {
+        Meeting.RoleSessions.StopBackground(workshop.Path, mainRoot, claude ?? new Meeting.ProcessRunner());
+        var removed = git.TryRun("worktree", "remove", "--force", workshop.Path);
+        if (!removed.Success)
+        {
+            var before = done.Length > 0 ? done + " " : string.Empty;
+            return Outcome.Error(
+                $"{before}Removing the worktree {workshop.Path} failed: {removed.StdErr.Trim()}\n" +
+                $"Close what uses the folder (a shell or a program started in it), delete the folder, then from {mainRoot} run:\n" +
+                $"  git worktree prune\n  git branch -D {workshop.Branch}",
+                new { id = workshop.Id, branch = workshop.Branch, worktree = workshop.Path });
+        }
+
+        git.Run("branch", "-D", workshop.Branch);
+        return null;
+    }
+
+    /// <summary>
+    /// Archives a task that is merged into the base branch, then removes its worktree and branch (W-08b,
+    /// archive-scope). <paramref name="pullRequest"/> finds the PR link; without it, gh on a github repository.
+    /// </summary>
+    public static Outcome Close(string directory, string id, PullRequestUrlLookup? pullRequest = null, Meeting.IProcessRunner? claude = null)
     {
         var found = FindOne(directory, id, out var mainRoot, out var workshop);
         if (found is not null)
@@ -233,11 +278,25 @@ public static partial class TaskService
                 new { id = workshop.Id, unmergedCommits = lost });
         }
 
+        // archive-first: nothing is deleted until the archive is written. A release or hotfix workshop that release
+        // finish kept (it ran inside it) is closed here and archived as released.
+        var released = workshop.Branch.StartsWith("release/", StringComparison.Ordinal) || workshop.Branch.StartsWith("hotfix/", StringComparison.Ordinal);
+        var lookup = pullRequest ?? (config.Platform == "github" ? Release.GitHubPullRequests.MergedUrl : null);
+        var archive = TaskArchive.Write(mainRoot!, config, workshop, released ? ArchiveStatus.Released : ArchiveStatus.Merged, null,
+            TaskArchive.PullRequestOf(lookup, mainRoot!, workshop.Branch), DateTimeOffset.Now);
+        if (archive.ExitCode != ExitCodes.Ok)
+        {
+            return archive;
+        }
+
         // The merge is verified above, so a forced branch delete loses nothing.
-        git.Run("worktree", "remove", "--force", workshop.Path);
-        git.Run("branch", "-D", workshop.Branch);
-        return Outcome.Ok($"Closed {workshop.Id}: removed {workshop.Path} and the branch {workshop.Branch}.",
-            new { id = workshop.Id, branch = workshop.Branch });
+        if (RemoveWorkshop(git, mainRoot!, workshop, claude, archive.Message) is { } failed)
+        {
+            return failed;
+        }
+
+        return Outcome.Ok($"Closed {workshop.Id}: removed {workshop.Path} and the branch {workshop.Branch}. {archive.Message}",
+            new { id = workshop.Id, branch = workshop.Branch, archive = archive.Data });
     }
 
     private static Outcome? FindOne(string directory, string id, out string? mainRoot, out WorkshopInfo? workshop)
