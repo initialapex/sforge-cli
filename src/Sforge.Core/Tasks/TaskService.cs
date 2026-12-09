@@ -182,7 +182,7 @@ public static partial class TaskService
     /// Deletes a task that will not be merged (W-07a). Without <paramref name="confirmed"/> it only
     /// reports the commits that would be lost, so the developer can decide.
     /// </summary>
-    public static Outcome Abandon(string directory, string id, bool confirmed)
+    public static Outcome Abandon(string directory, string id, bool confirmed, string? reason = null)
     {
         var found = FindOne(directory, id, out var mainRoot, out var workshop);
         if (found is not null)
@@ -209,7 +209,7 @@ public static partial class TaskService
     }
 
     /// <summary>Removes the worktree and branch of a task that is merged into the base branch (W-08b).</summary>
-    public static Outcome Close(string directory, string id)
+    public static Outcome Close(string directory, string id, Archive.PullRequestUrlLookup? pullRequest = null)
     {
         var found = FindOne(directory, id, out var mainRoot, out var workshop);
         if (found is not null)

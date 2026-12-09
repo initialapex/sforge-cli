@@ -160,6 +160,22 @@ public sealed class ReleaseServiceTests : IDisposable
     }
 
     [Fact]
+    [Trait("AC", "archive.release-finish")]
+    public void Finish_ArchivesTheReleaseWorkshopFirst()
+    {
+        ReleaseService.Start(_repo.Root, "1.1.0", Now);
+        var req = File.ReadAllText(Path.Combine(Worktree, ".sforge", "req.md"));
+
+        var outcome = ReleaseService.Finish(_repo.Root, confirmed: true);
+
+        Assert.True(outcome.ExitCode == ExitCodes.Ok, outcome.Message);
+        var archive = Path.Combine(_repo.Root, ".sforge", "archive", "20261206-release-v1-1-0");
+        Assert.Contains("status: released\n", File.ReadAllText(Path.Combine(archive, "workspace.md")).Replace("\r\n", "\n"));
+        Assert.Equal(req, File.ReadAllText(Path.Combine(archive, "req.md")));
+        Assert.False(Directory.Exists(Worktree));
+    }
+
+    [Fact]
     public void AHotfix_FinishesTheSameWay()
     {
         ReleaseService.Start(_repo.Root, "1.1.0", Now);
