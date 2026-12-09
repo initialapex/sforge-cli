@@ -4,15 +4,15 @@
 
 ### Features
 
-- Meeting room: threads, roles, and meet run (#9)
-- Archive a task with its meeting records at close, abandon, and release finish (#14)
+- Meeting room: `sforge thread` (open, invite, post, read, close, list), `sforge role list`, and `sforge meet run`, which wakes one role session at a time until the lead, the developer, a decision request, a limit, or a failed turn stops it (#9)
+- Archive a task with its req file and meeting records at close, at abandon with `--reason`, and at release finish, in `.sforge/archive/` of the main checkout or under `archiveRoot` (#14)
 
 ### Fixes
 
-- start role sessions without the lead's Claude Code session variables (#10)
-- keep the store under %USERPROFILE%\.sforge so the desktop app and a terminal share it (#11)
-- give roles the absolute sforge command and fail a turn that never read its messages (#12)
-- find the last release tagged on the main branch (#13)
+- Start role sessions without the lead's Claude Code session variables (#10)
+- Keep the lessons store under `%USERPROFILE%\.sforge` so the desktop app and a terminal share it (#11)
+- Give roles the absolute sforge command, and fail a turn that never read its messages (#12)
+- `release plan` and `release start` find the last release tagged on the main branch (#13)
 
 ## v0.1.0 (2026-12-08)
 
