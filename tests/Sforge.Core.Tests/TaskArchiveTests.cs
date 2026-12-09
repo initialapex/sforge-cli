@@ -131,6 +131,17 @@ public sealed class TaskArchiveTests : IDisposable
     }
 
     [Fact]
+    public void TheDecisionRequests_NameTheDeveloperWhoseAnswerTheLeadRelayed()
+    {
+        var thread = DesignThread();
+        Merge();
+
+        TaskService.Close(_repo.Root, Id, (_, _) => null);
+
+        Assert.Contains(" developer (via lead): The developer chose one long page.\n", Read(Archive, "meetings", thread + ".md"));
+    }
+
+    [Fact]
     [Trait("AC", "archive.close-without-threads")]
     public void Close_WithoutThreads_ArchivesTheIndexAndTheReqFileOnly()
     {
