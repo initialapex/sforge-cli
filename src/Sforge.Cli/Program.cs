@@ -239,8 +239,7 @@ public static class Program
     private static int RunMeet(Arguments parsed, string cwd, TextWriter stdout, TextWriter stderr)
     {
         var p = parsed.Positional;
-        var backendName = parsed.Option("backend") ?? BackgroundBackend.Key;
-        if (p.ElementAtOrDefault(1) != "run" || p.Count < 3 || backendName is not (BackgroundBackend.Key or HeadlessBackend.Key)
+        if (p.ElementAtOrDefault(1) != "run" || p.Count < 3
             || !int.TryParse(parsed.Option("turn-timeout") ?? "30", out var minutes) || minutes <= 0)
         {
             return UsageError(stderr,
@@ -257,6 +256,12 @@ public static class Program
             }
 
             maxCost = max;
+        }
+
+        var (backendName, backendError) = MeetBackends.Choose(parsed.Option("backend"), maxCost);
+        if (backendName is null)
+        {
+            return UsageError(stderr, backendError!);
         }
 
         var pluginDir = parsed.Option("plugin-dir") is { } folder ? Path.GetFullPath(folder, cwd) : null;

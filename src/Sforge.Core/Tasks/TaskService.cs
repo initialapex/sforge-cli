@@ -219,10 +219,36 @@ public static partial class TaskService
             archived = " " + archive.Message;
         }
 
-        git.Run("worktree", "remove", "--force", workshop.Path);
-        git.Run("branch", "-D", workshop.Branch);
+        if (RemoveWorkshop(git, mainRoot!, workshop, claude, archived.Trim()) is { } failed)
+        {
+            return failed;
+        }
+
         return Outcome.Ok($"Abandoned {workshop.Id}: removed {workshop.Path} and the branch {workshop.Branch}.{archived}",
             new { id = workshop.Id, branch = workshop.Branch, lostCommits = lost });
+    }
+
+    /// <summary>
+    /// Stops the workshop's background role sessions, which run in its folder (Windows does not delete a folder
+    /// a process uses), then removes the worktree and the branch. An error outcome, keeping the branch, when the
+    /// folder cannot be removed.
+    /// </summary>
+    private static Outcome? RemoveWorkshop(GitRunner git, string mainRoot, WorkshopInfo workshop, Meeting.IProcessRunner? claude, string done)
+    {
+        Meeting.RoleSessions.StopBackground(workshop.Path, mainRoot, claude ?? new Meeting.ProcessRunner());
+        var removed = git.TryRun("worktree", "remove", "--force", workshop.Path);
+        if (!removed.Success)
+        {
+            var before = done.Length > 0 ? done + " " : string.Empty;
+            return Outcome.Error(
+                $"{before}Removing the worktree {workshop.Path} failed: {removed.StdErr.Trim()}\n" +
+                $"Close what uses the folder (a shell or a program started in it), delete the folder, then from {mainRoot} run:\n" +
+                $"  git worktree prune\n  git branch -D {workshop.Branch}",
+                new { id = workshop.Id, branch = workshop.Branch, worktree = workshop.Path });
+        }
+
+        git.Run("branch", "-D", workshop.Branch);
+        return null;
     }
 
     /// <summary>
@@ -264,8 +290,11 @@ public static partial class TaskService
         }
 
         // The merge is verified above, so a forced branch delete loses nothing.
-        git.Run("worktree", "remove", "--force", workshop.Path);
-        git.Run("branch", "-D", workshop.Branch);
+        if (RemoveWorkshop(git, mainRoot!, workshop, claude, archive.Message) is { } failed)
+        {
+            return failed;
+        }
+
         return Outcome.Ok($"Closed {workshop.Id}: removed {workshop.Path} and the branch {workshop.Branch}. {archive.Message}",
             new { id = workshop.Id, branch = workshop.Branch, archive = archive.Data });
     }

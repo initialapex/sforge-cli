@@ -298,11 +298,13 @@ public static partial class ReleaseService
                 new { tag, steps, cleanup = $"sforge close {id}" });
         }
 
+        // A role's background session runs in the workshop folder: stop it first (rc1).
+        Meeting.RoleSessions.StopBackground(workshop.WorktreePath, root, claude ?? new Meeting.ProcessRunner());
         var removed = git.TryRun("worktree", "remove", "--force", workshop.WorktreePath);
         if (!removed.Success)
         {
-            return Outcome.Ok($"{done}\nRemoving the workshop failed ({removed.StdErr.Trim()}). Close what uses it, then from {root} run:\n" +
-                $"  git worktree remove --force \"{workshop.WorktreePath}\"\n  git branch -D {branch}",
+            return Outcome.Ok($"{done}\nRemoving the workshop failed ({removed.StdErr.Trim()}). Close what uses the folder, delete it, then from {root} run:\n" +
+                $"  git worktree prune\n  git branch -D {branch}",
                 new { tag, steps });
         }
 
