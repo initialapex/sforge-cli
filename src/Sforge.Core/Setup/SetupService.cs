@@ -147,7 +147,7 @@ public static class SetupService
     }
 
     /// <summary>Hooks paths that earlier sforge versions wrote: the relative or absolute <c>.githooks</c>.</summary>
-    private static bool IsOurHooksPath(string value, string target, string root)
+    internal static bool IsOurHooksPath(string value, string target, string root)
     {
         var normalized = value.Replace('\\', '/').TrimEnd('/');
         return string.Equals(normalized, target, StringComparison.OrdinalIgnoreCase)
