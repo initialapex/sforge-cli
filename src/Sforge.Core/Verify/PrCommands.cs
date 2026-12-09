@@ -21,26 +21,7 @@ public static class PrCommands
         }
 
         var head = new GitRunner(workshop.WorktreePath).Run("rev-parse", "HEAD").Output;
-        var latest = VerifyResults.Load(workshop).Latest();
-        foreach (var entry in ReqDocument.Section(req.Body, "Acceptance")?.Entries ?? [])
-        {
-            if (!latest.TryGetValue(entry.Name, out var result))
-            {
-                problems.Add($"'{entry.Name}' has no verification result.");
-            }
-            else if (!VerifyResults.IsPass(result.Result))
-            {
-                problems.Add($"'{entry.Name}' is {result.Result}.");
-            }
-            else if (result.Commit != head)
-            {
-                problems.Add($"'{entry.Name}' was verified at {result.Commit[..7]}, not at HEAD {head[..7]}: verify it again.");
-            }
-            else if (result.Level == "manual" && result.By != "developer")
-            {
-                problems.Add($"'{entry.Name}' is manual and needs the developer's confirmation.");
-            }
-        }
+        problems.AddRange(VerifyList.Evaluate(req, VerifyResults.Load(workshop), head).Select(c => c.Problem).OfType<string>());
 
         var locked = LockCommands.Check(workshop.WorktreePath, LockCheckMode.Head, null, null);
         if (locked.ExitCode != ExitCodes.Ok)

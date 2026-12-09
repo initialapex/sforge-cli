@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Text;
+using Sforge.Core.Git;
 using Sforge.Core.Tasks;
 
 namespace Sforge.Core.Verify;
@@ -20,8 +23,63 @@ public sealed record VerifyListView(string Head, IReadOnlyList<CaseVerification>
 public static class VerifyList
 {
     /// <summary>Every acceptance case of <paramref name="req"/>, in req order, judged against <paramref name="head"/>.</summary>
-    public static IReadOnlyList<CaseVerification> Evaluate(ReqFile req, VerifyResults results, string head) =>
-        throw new NotImplementedException();
+    public static IReadOnlyList<CaseVerification> Evaluate(ReqFile req, VerifyResults results, string head)
+    {
+        var latest = results.Latest();
+        var cases = new List<CaseVerification>();
+        foreach (var entry in ReqDocument.Section(req.Body, "Acceptance")?.Entries ?? [])
+        {
+            latest.TryGetValue(entry.Name, out var result);
+            var problem = ProblemOf(entry.Name, result, head);
+            cases.Add(new CaseVerification(
+                entry.Name,
+                entry.Field("level"),
+                result is null ? null : new LatestResult(result.Result, result.Commit, result.By, result.Evidence, result.Note, result.RecordedAt),
+                result is not null && result.Commit == head,
+                problem is null,
+                problem));
+        }
 
-    public static Outcome Run(string directory) => throw new NotImplementedException();
+        return cases;
+    }
+
+    /// <summary>What <c>check pr</c> says about one case, or null when the case lets the PR open.</summary>
+    private static string? ProblemOf(string id, CaseResult? result, string head) => result switch
+    {
+        null => $"'{id}' has no verification result.",
+        _ when !VerifyResults.IsPass(result.Result) => $"'{id}' is {result.Result}.",
+        _ when result.Commit != head => $"'{id}' was verified at {Short(result.Commit)}, not at HEAD {Short(head)}: verify it again.",
+        _ when result.Level == "manual" && result.By != "developer" => $"'{id}' is manual and needs the developer's confirmation.",
+        _ => null,
+    };
+
+    private static string Short(string commit) => commit.Length > 7 ? commit[..7] : commit;
+
+    public static VerifySummary Summarize(IReadOnlyList<CaseVerification> cases) => new(
+        cases.Count,
+        cases.Count(c => c.Ok),
+        cases.Count(c => c.Latest is null),
+        cases.Count(c => c.Latest is { } l && !VerifyResults.IsPass(l.Result)),
+        cases.Count(c => c.Latest is { } l && VerifyResults.IsPass(l.Result) && !c.AtHead));
+
+    public static Outcome Run(string directory)
+    {
+        var workshop = WorkshopCommands.Find(directory);
+        if (workshop is null)
+        {
+            return Outcome.Error($"{directory} is not inside a workshop. Run this in a task worktree (sforge list shows them).");
+        }
+
+        var head = new GitRunner(workshop.WorktreePath).Run("rev-parse", "HEAD").Output;
+        var cases = Evaluate(ReqFile.Load(workshop.ReqPath), VerifyResults.Load(workshop), head);
+        var summary = Summarize(cases);
+        var message = new StringBuilder(string.Create(CultureInfo.InvariantCulture,
+            $"{summary.Ok}/{summary.Total} cases verified at HEAD {Short(head)}."));
+        foreach (var problem in cases.Select(c => c.Problem).OfType<string>())
+        {
+            message.Append("\n- ").Append(problem);
+        }
+
+        return Outcome.Ok(message.ToString(), new VerifyListView(head, cases, summary));
+    }
 }
