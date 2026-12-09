@@ -181,7 +181,8 @@ public static partial class TaskArchive
         text.Append("participants: [").Append(string.Join(", ", info.Participants)).Append("]\n");
         Field(text, "outcome", info.Outcome ?? string.Empty);
         Field(text, "messages", messages.Count.ToString(CultureInfo.InvariantCulture));
-        Field(text, "cost", info.Costs.Values.Sum().ToString("0.####", CultureInfo.InvariantCulture));
+        // Background role sessions report no cost: an unknown cost stays empty rather than 0.
+        Field(text, "cost", info.Costs.Count == 0 ? string.Empty : info.Costs.Values.Sum().ToString("0.####", CultureInfo.InvariantCulture));
         Field(text, "pr", pullRequest ?? string.Empty);
         text.Append("---\n\n");
 

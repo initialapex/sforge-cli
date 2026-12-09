@@ -199,6 +199,34 @@ public static class RoleSessions
         File.Move(temp, path, overwrite: true);
     }
 
+    /// <summary>
+    /// Stops the background role sessions of <paramref name="worktree"/> with <c>claude stop</c>, run from
+    /// <paramref name="workingDirectory"/> so that no stop command holds the folder. Best effort: a session that
+    /// already ended answers with an error, which is ignored. Their conversations are kept.
+    /// </summary>
+    public static int StopBackground(string worktree, string workingDirectory, IProcessRunner runner)
+    {
+        if (Load(worktree)[BackgroundBackend.Key] is not JsonObject sessions)
+        {
+            return 0;
+        }
+
+        var stopped = 0;
+        foreach (var (_, node) in sessions)
+        {
+            if (node?["sessionId"]?.GetValue<string>() is not { Length: > 0 } id)
+            {
+                continue;
+            }
+
+            runner.Run(new ProcessSpec("claude", ["stop", id[..Math.Min(8, id.Length)]], new Dictionary<string, string>(), workingDirectory),
+                TimeSpan.FromMinutes(1));
+            stopped++;
+        }
+
+        return stopped;
+    }
+
     private static JsonObject Load(string worktree)
     {
         var path = PathOf(worktree);
@@ -450,5 +478,30 @@ public sealed class HeadlessBackend(IProcessRunner runner, string sforgePath, st
         {
             return null;
         }
+    }
+}
+
+/// <summary>Which backend runs the roles of a meet run.</summary>
+public static class MeetBackends
+{
+    /// <summary>
+    /// Background sessions by default. Background sessions report no cost, so a cost limit runs the roles headless,
+    /// and a cost limit with an explicit background backend is refused instead of silently not holding.
+    /// </summary>
+    public static (string? Backend, string? Error) Choose(string? requested, decimal? maxCost)
+    {
+        var backend = requested ?? (maxCost is null ? BackgroundBackend.Key : HeadlessBackend.Key);
+        if (backend is not (BackgroundBackend.Key or HeadlessBackend.Key))
+        {
+            return (null, $"Unknown backend '{backend}': use {BackgroundBackend.Key} or {HeadlessBackend.Key}.");
+        }
+
+        if (backend == BackgroundBackend.Key && maxCost is not null)
+        {
+            return (null, "Background role sessions do not report their cost, so --max-cost cannot hold there. " +
+                "Leave --backend out (a cost limit runs the roles headless) or pass --backend headless.");
+        }
+
+        return (backend, null);
     }
 }

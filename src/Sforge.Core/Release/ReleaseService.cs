@@ -168,7 +168,7 @@ public static partial class ReleaseService
     }
 
     /// <summary>Lists, or with <paramref name="confirmed"/> runs, the class A actions that finish a release or hotfix.</summary>
-    public static Outcome Finish(string directory, bool confirmed)
+    public static Outcome Finish(string directory, bool confirmed, Meeting.IProcessRunner? claude = null)
     {
         var location = RepoLocation.Find(directory);
         if (location is null)
@@ -298,11 +298,13 @@ public static partial class ReleaseService
                 new { tag, steps, cleanup = $"sforge close {id}" });
         }
 
+        // A role's background session runs in the workshop folder: stop it first (rc1).
+        Meeting.RoleSessions.StopBackground(workshop.WorktreePath, root, claude ?? new Meeting.ProcessRunner());
         var removed = git.TryRun("worktree", "remove", "--force", workshop.WorktreePath);
         if (!removed.Success)
         {
-            return Outcome.Ok($"{done}\nRemoving the workshop failed ({removed.StdErr.Trim()}). Close what uses it, then from {root} run:\n" +
-                $"  git worktree remove --force \"{workshop.WorktreePath}\"\n  git branch -D {branch}",
+            return Outcome.Ok($"{done}\nRemoving the workshop failed ({removed.StdErr.Trim()}). Close what uses the folder, delete it, then from {root} run:\n" +
+                $"  git worktree prune\n  git branch -D {branch}",
                 new { tag, steps });
         }
 
