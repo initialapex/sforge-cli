@@ -83,9 +83,12 @@ public static partial class TaskArchive
             File.WriteAllText(Path.Combine(folder, Workshop.ReqFileName), req);
 
             var repo = Path.GetFileName(mainRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-            var meetings = WriteMeetings(folder, task, workshop.Id, repo, pullRequest);
+            var reqFile = ParseReq(req);
+            var threads = LoadThreads(task);
+            var decisions = Decisions(reqFile, threads);
+            var meetings = WriteMeetings(folder, task, workshop.Id, repo, pullRequest, threads, decisions);
             File.WriteAllText(Path.Combine(folder, WorkspaceFile),
-                WorkspacePage(workshop, repo, status, reason, pullRequest, now, req, meetings));
+                WorkspacePage(workshop, repo, status, reason, pullRequest, now, reqFile, meetings, decisions));
             return Outcome.Ok($"Archived {workshop.Id} in {folder}.", new { folder, meetings = meetings.Count });
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -97,27 +100,60 @@ public static partial class TaskArchive
 
     private sealed record MeetingRow(ThreadInfo Info, int Messages);
 
-    private static List<MeetingRow> WriteMeetings(string folder, Workshop task, string taskId, string repo, string? pullRequest)
+    private sealed record ArchivedThread(ThreadInfo Info, IReadOnlyList<ThreadMessage> Messages);
+
+    /// <summary>A req decision and its source; the source links only when <c>Problem</c> is null.</summary>
+    private sealed record SourcedDecision(ReqEntry Entry, ReqSource? Source);
+
+    /// <summary>The req file; a broken frontmatter leaves an empty one, since the archive must still be written.</summary>
+    private static ReqFile ParseReq(string req)
     {
-        var rows = new List<MeetingRow>();
+        try
+        {
+            return ReqFile.Parse(req);
+        }
+        catch (InvalidDataException)
+        {
+            return ReqFile.Parse(string.Empty);
+        }
+    }
+
+    /// <summary>Every thread of the workshop with its messages, oldest first.</summary>
+    private static List<ArchivedThread> LoadThreads(Workshop task)
+    {
         if (!Directory.Exists(Path.Combine(task.LocalFolder, ThreadStore.FolderName)))
         {
-            return rows;
+            return [];
         }
 
         var (store, _) = ThreadStore.Find(task.WorktreePath);
-        if (store is null)
-        {
-            return rows;
-        }
+        return store is null
+            ? []
+            : store.LoadAll().OrderBy(i => i.Created).Select(i => new ArchivedThread(i, store.Messages(i.Id))).ToList();
+    }
 
-        foreach (var info in store.LoadAll().OrderBy(i => i.Created))
+    /// <summary>The Decisions of the req file with their sources checked against the archived threads (archive-sources).</summary>
+    private static List<SourcedDecision> Decisions(ReqFile req, IReadOnlyList<ArchivedThread> threads)
+    {
+        var ids = threads.ToDictionary(t => t.Info.Id, t => (IReadOnlySet<string>)t.Messages.Select(m => m.Id).ToHashSet(StringComparer.Ordinal),
+            StringComparer.Ordinal);
+        ThreadMessageLookup lookup = thread => ids.GetValueOrDefault(thread);
+        return (ReqDocument.Section(req.Body, "Decisions")?.Entries ?? [])
+            .Select(e => new SourcedDecision(e, ReqSources.Of(e, lookup)))
+            .ToList();
+    }
+
+    private static List<MeetingRow> WriteMeetings(string folder, Workshop task, string taskId, string repo, string? pullRequest,
+        IReadOnlyList<ArchivedThread> threads, IReadOnlyList<SourcedDecision> decisions)
+    {
+        var rows = new List<MeetingRow>();
+        foreach (var (info, messages) in threads)
         {
-            var messages = store.Messages(info.Id);
             var copied = CopyScratch(folder, task, messages);
+            var fromThread = decisions.Where(d => d.Source is { Problem: null } s && s.Thread == info.Id).ToList();
             Directory.CreateDirectory(Path.Combine(folder, MeetingsFolder));
             File.WriteAllText(Path.Combine(folder, MeetingsFolder, info.Id + ".md"),
-                MeetingRecord(info, messages, taskId, repo, pullRequest, copied));
+                MeetingRecord(info, messages, taskId, repo, pullRequest, copied, fromThread));
             rows.Add(new MeetingRow(info, messages.Count));
         }
 
@@ -167,7 +203,7 @@ public static partial class TaskArchive
     }
 
     private static string MeetingRecord(ThreadInfo info, IReadOnlyList<ThreadMessage> messages, string taskId, string repo,
-        string? pullRequest, HashSet<string> copied)
+        string? pullRequest, HashSet<string> copied, IReadOnlyList<SourcedDecision> decisions)
     {
         var text = new StringBuilder();
         text.Append("---\n");
@@ -205,6 +241,25 @@ public static partial class TaskArchive
             {
                 text.Append("  - ").Append(Short(reply.At)).Append(' ').Append(Speaker(reply)).Append(": ").Append(OneLine(reply.Body)).Append('\n');
             }
+
+            foreach (var decision in decisions.Where(d => d.Source!.Message == request.Id))
+            {
+                text.Append("  - → decision ").Append(DecisionText(decision.Entry)).Append('\n');
+            }
+        }
+
+        text.Append("\n## Decisions\n\n");
+        if (decisions.Count == 0)
+        {
+            text.Append("None came from this thread.\n");
+        }
+
+        foreach (var decision in decisions)
+        {
+            var source = messages.First(m => m.Id == decision.Source!.Message);
+            text.Append("- ").Append(DecisionText(decision.Entry))
+                .Append(" (by ").Append(decision.Entry.Field("by") ?? "developer")
+                .Append("; from ").Append(Short(source.At)).Append(' ').Append(source.From).Append(", id ").Append(source.Id).Append(")\n");
         }
 
         text.Append("\n## Discussion\n");
@@ -245,7 +300,7 @@ public static partial class TaskArchive
             : $"`{reference}`";
 
     private static string WorkspacePage(WorkshopInfo workshop, string repo, ArchiveStatus status, string? reason, string? pullRequest,
-        DateTimeOffset now, string req, IReadOnlyList<MeetingRow> meetings)
+        DateTimeOffset now, ReqFile req, IReadOnlyList<MeetingRow> meetings, IReadOnlyList<SourcedDecision> decisions)
     {
         var text = new StringBuilder();
         text.Append("---\n");
@@ -255,15 +310,33 @@ public static partial class TaskArchive
         Field(text, "repo", repo);
         Field(text, "branch", workshop.Branch);
         Field(text, "status", status.ToString().ToLowerInvariant());
-        Field(text, "started", FrontMatterValue(req, "created") ?? string.Empty);
+        Field(text, "started", req.Get("created") ?? string.Empty);
         Field(text, "closed", Time(now));
         Field(text, "pr", pullRequest ?? string.Empty);
         Field(text, "reason", reason?.Trim() ?? string.Empty);
         text.Append("---\n\n");
 
         text.Append("# ").Append(workshop.Title).Append(" (").Append(workshop.Id).Append(")\n\n");
-        var goal = Section(req, "Goal");
+        var goal = ReqDocument.Section(req.Body, "Goal")?.Content ?? string.Empty;
         text.Append("## Goal\n\n").Append(goal.Length > 0 ? goal : "(none written)").Append("\n\n");
+        text.Append("## Decisions\n\n");
+        if (decisions.Count == 0)
+        {
+            text.Append("None.\n\n");
+        }
+        else
+        {
+            text.Append("| Decision | By | Source |\n|---|---|---|\n");
+            foreach (var decision in decisions)
+            {
+                text.Append("| ").Append(Cell(DecisionText(decision.Entry)))
+                    .Append(" | ").Append(Cell(decision.Entry.Field("by") ?? string.Empty))
+                    .Append(" | ").Append(SourceCell(decision.Source, meetings)).Append(" |\n");
+            }
+
+            text.Append('\n');
+        }
+
         text.Append("## Meeting records\n\n");
         if (meetings.Count == 0)
         {
@@ -295,20 +368,22 @@ public static partial class TaskArchive
     [GeneratedRegex("^[\\[\\]{}&*!|>'\"%@`#,?:-]|: | #|:$")]
     private static partial Regex NeedsQuotes();
 
-    private static string? FrontMatterValue(string req, string name)
-    {
-        var match = Regex.Match(req.Replace("\r\n", "\n"), $"\\A---\\n(?:.*\\n)*?{Regex.Escape(name)}:[ \\t]*(.*)\\n");
-        return match.Success ? match.Groups[1].Value.Trim() : null;
-    }
+    /// <summary><c>`slug`: decision text</c>.</summary>
+    private static string DecisionText(ReqEntry decision) =>
+        $"`{decision.Name}`: {OneLine(decision.Field("decision") ?? string.Empty)}";
 
-    /// <summary>The text of a <c>## name</c> section of the req file, without HTML comments.</summary>
-    private static string Section(string req, string name)
+    /// <summary>The source of a decision: a link to its meeting record, its text when it is broken, or a dash.</summary>
+    private static string SourceCell(ReqSource? source, IReadOnlyList<MeetingRow> meetings)
     {
-        var match = Regex.Match(req.Replace("\r\n", "\n"), $"^## {Regex.Escape(name)}\\n(.*?)(?=^## |\\z)",
-            RegexOptions.Multiline | RegexOptions.Singleline);
-        return match.Success
-            ? Regex.Replace(match.Groups[1].Value, "<!--.*?-->", string.Empty, RegexOptions.Singleline).Trim()
-            : string.Empty;
+        if (source is null)
+        {
+            return "—";
+        }
+
+        var meeting = source.Problem is null ? meetings.FirstOrDefault(m => m.Info.Id == source.Thread) : null;
+        return meeting is null
+            ? $"`{source.Text.Replace("|", "\\|")}`"
+            : $"[{Cell(meeting.Info.Topic)}]({MeetingsFolder}/{meeting.Info.Id}.md) · {source.Message}";
     }
 
     private static string Time(DateTimeOffset at) => at.ToString("yyyy-MM-dd'T'HH:mm:sszzz", CultureInfo.InvariantCulture);
