@@ -202,7 +202,7 @@ public static partial class TaskArchive
             text.Append("- ").Append(Short(request.At)).Append(' ').Append(request.From).Append(": ").Append(OneLine(request.Body)).Append('\n');
             foreach (var reply in messages.Where(m => m.ReplyTo == request.Id))
             {
-                text.Append("  - ").Append(Short(reply.At)).Append(' ').Append(reply.From).Append(": ").Append(OneLine(reply.Body)).Append('\n');
+                text.Append("  - ").Append(Short(reply.At)).Append(' ').Append(Speaker(reply)).Append(": ").Append(OneLine(reply.Body)).Append('\n');
             }
         }
 
@@ -233,6 +233,10 @@ public static partial class TaskArchive
 
         return text.ToString();
     }
+
+    /// <summary>Who decided: the developer whose words the lead relayed, or the poster.</summary>
+    private static string Speaker(ThreadMessage message) =>
+        message.RelayedFrom is { } source ? $"{source} (via {message.From})" : message.From;
 
     private static string Reference(string reference, HashSet<string> copied) =>
         copied.Contains(reference) && ScratchRelative(reference) is { } relative
