@@ -459,7 +459,7 @@ public static partial class DoctorService
 
     private static DoctorFix SetupFix(string exe, string root, string label, string? confirm) =>
         new(App, "setup", label,
-            [$"\"{exe}\" setup --repo \"{root}\"" + (confirm is null ? string.Empty : " --replace-hooks-path")], null, confirm);
+            [$"& \"{exe}\" setup --repo \"{root}\"" + (confirm is null ? string.Empty : " --replace-hooks-path")], null, confirm);
 
     private static DoctorItem WaitFor(string id, string group, string title, string why, string dependency) =>
         new(id, group, Wait, title, $"Waits for {dependency}.", why, [dependency], NoFacts, null);

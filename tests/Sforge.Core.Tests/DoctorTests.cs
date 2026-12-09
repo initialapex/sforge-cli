@@ -315,7 +315,7 @@ public sealed class DoctorTests : IDisposable
         Assert.Equal(DoctorService.Need, cli.Status);
         Assert.Equal("C:/elsewhere/sforge.exe", cli.Facts["recorded"]);
         Assert.Equal("setup", cli.Fix!.Action);
-        Assert.StartsWith($"\"{PluginExe}\" setup --repo", cli.Fix.Commands.Single());
+        Assert.StartsWith($"& \"{PluginExe}\" setup --repo", cli.Fix.Commands.Single());
     }
 
     [Theory]
