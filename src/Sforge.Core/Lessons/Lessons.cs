@@ -35,7 +35,7 @@ public sealed record LessonGroup(
 public sealed record LessonInput(string? Kind, string? Scope, string? What, string? Where, string? Fix);
 
 /// <summary>
-/// The local lessons store: one JSON-lines file per repository in <c>%LOCALAPPDATA%\sforge\lessons</c>,
+/// The local lessons store: one JSON-lines file per repository in <c>%USERPROFILE%\.sforge\lessons</c>,
 /// never committed (T6-2).
 /// </summary>
 public static class LessonStore
@@ -48,20 +48,88 @@ public static class LessonStore
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
-    /// <summary>The store folder: <c>SFORGE_LESSONS_DIR</c> when set, else <c>%LOCALAPPDATA%\sforge\lessons</c>.</summary>
+    /// <summary>
+    /// The store folder (<see cref="RootFor"/>). The default one takes over the lessons of the old stores the first
+    /// time (<see cref="MigrateLegacy"/>).
+    /// </summary>
     public static string DefaultRoot()
     {
         var overridden = Environment.GetEnvironmentVariable(RootVariable);
-        return string.IsNullOrWhiteSpace(overridden)
-            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "sforge", "lessons")
-            : overridden;
+        var root = RootFor(overridden, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+        if (string.IsNullOrWhiteSpace(overridden))
+        {
+            MigrateLegacy(root, LegacyRoots(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)));
+        }
+
+        return root;
     }
 
-    public static string RootFor(string? overridden, string userProfile) => throw new NotImplementedException();
+    /// <summary>
+    /// <c>SFORGE_LESSONS_DIR</c> when set, else <c>%USERPROFILE%\.sforge\lessons</c> (user-root): the Claude desktop
+    /// app's MSIX package virtualizes writes under AppData, so a store there splits between the app and a terminal.
+    /// </summary>
+    public static string RootFor(string? overridden, string userProfile) =>
+        string.IsNullOrWhiteSpace(overridden) ? Path.Combine(userProfile, ".sforge", "lessons") : overridden;
 
-    public static IReadOnlyList<string> LegacyRoots(string localAppData) => throw new NotImplementedException();
+    /// <summary>
+    /// The stores of earlier versions: <c>%LOCALAPPDATA%\sforge\lessons</c>, and its copy in every package's
+    /// <c>LocalCache</c>, where a packaged app's writes landed.
+    /// </summary>
+    public static IReadOnlyList<string> LegacyRoots(string localAppData)
+    {
+        var roots = new List<string> { Path.Combine(localAppData, "sforge", "lessons") };
+        var packages = Path.Combine(localAppData, "Packages");
+        if (Directory.Exists(packages))
+        {
+            roots.AddRange(Directory.EnumerateDirectories(packages)
+                .Select(p => Path.Combine(p, "LocalCache", "Local", "sforge", "lessons"))
+                .Where(Directory.Exists)
+                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase));
+        }
 
-    public static void MigrateLegacy(string root, IEnumerable<string> legacyRoots) => throw new NotImplementedException();
+        return roots;
+    }
+
+    /// <summary>
+    /// migrate-legacy: while <paramref name="root"/> holds no store file, copies every repository file of
+    /// <paramref name="legacyRoots"/> into it, each lesson once by id, ordered by time; the old files stay. An I/O
+    /// error skips the copy (migrate-safely): a lesson is never worth failing the developer's command.
+    /// </summary>
+    public static void MigrateLegacy(string root, IEnumerable<string> legacyRoots)
+    {
+        try
+        {
+            if (Directory.Exists(root) && Directory.EnumerateFiles(root, "*.jsonl").Any())
+            {
+                return;
+            }
+
+            var files = legacyRoots
+                .Where(Directory.Exists)
+                .SelectMany(r => Directory.EnumerateFiles(r, "*.jsonl"))
+                .GroupBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (files.Count == 0)
+            {
+                return;
+            }
+
+            Directory.CreateDirectory(root);
+            foreach (var group in files)
+            {
+                var lessons = group.SelectMany(Load)
+                    .GroupBy(l => l.Id, StringComparer.Ordinal)
+                    .Select(g => g.First())
+                    .OrderBy(l => l.Time)
+                    .ToList();
+                File.WriteAllLines(Path.Combine(root, group.Key!), lessons.Select(l => JsonSerializer.Serialize(l, JsonOptions)));
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // The old stores stay where they are; the next command tries again while the new root is empty.
+        }
+    }
 
     /// <summary>The main checkout's folder name and 8 hex digits of its full path, shared by every worktree.</summary>
     public static string RepoKey(string mainRoot)
