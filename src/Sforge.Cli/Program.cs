@@ -72,6 +72,19 @@ public static class Program
                     parsed.Option("repo") ?? cwd,
                     SforgeExecutable,
                     parsed.Flag("replace-hooks-path"))), parsed, stdout, stderr);
+            case "doctor":
+            {
+                var outcome = Sforge.Core.Doctor.DoctorService.Run(new Sforge.Core.Doctor.DoctorOptions(
+                    Path.GetFullPath(parsed.Option("repo") ?? cwd, cwd), SforgeExecutable, new ProcessRunner()));
+                if (parsed.Flag("json"))
+                {
+                    return Write(outcome, parsed, stdout, stderr);
+                }
+
+                // The list is the answer, also when an item is not ok.
+                stdout.WriteLine(outcome.Message);
+                return outcome.ExitCode;
+            }
             case "start":
                 return Write(TaskService.Start(new StartOptions(
                     cwd,
@@ -565,6 +578,7 @@ public static class Program
 
         Commands:
           setup [--repo <folder>] [--replace-hooks-path]   Deploy sforge into a repository
+          doctor [--repo <folder>]                         Check this machine and this repository before agents start
           start --type <type> --name <name> [--title <text>] [--version X.Y.Z]
                                                            Start a task: branch, worktree, req file
           list                                             List unfinished workshops
