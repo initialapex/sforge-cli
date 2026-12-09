@@ -14,8 +14,11 @@ public static partial class SpecCheck
 
     public static bool IsCaseId(string id) => CaseIdPattern().IsMatch(id);
 
+    /// <summary>Returns the problems of a req file outside a workshop: every <c>source:</c> names a missing thread.</summary>
+    public static IReadOnlyList<string> Run(ReqFile req) => Run(req, ReqSources.None);
+
     /// <summary>Returns the problems; an empty list means the gate passes.</summary>
-    public static IReadOnlyList<string> Run(ReqFile req)
+    public static IReadOnlyList<string> Run(ReqFile req, ThreadMessageLookup threads)
     {
         var problems = new List<string>();
 
