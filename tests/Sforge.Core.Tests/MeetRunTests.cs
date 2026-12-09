@@ -64,7 +64,8 @@ public class MeetRunTests
         Assert.Equal(ExitCodes.Ok, outcome.ExitCode);
         Assert.Equal(["ui-ux", "implementer"], backend.Turns.Select(t => t.Role.Name));
         Assert.All(backend.Turns, t => Assert.Equal(MeetRunner.WakeSentence(thread), t.Prompt));
-        Assert.Equal($"New messages for you in thread {thread}: run sforge thread read {thread} --new", MeetRunner.WakeSentence(thread));
+        Assert.Equal($"New messages for you in thread {thread}: run sforge thread read {thread} --new, " +
+            $"then answer with sforge thread post {thread} --to <participant> --body <text> (options: sforge help thread)", MeetRunner.WakeSentence(thread));
         var data = MeetingWorkshop.DataOf(outcome);
         Assert.Equal(["ui-ux", "implementer"], data["deliveries"]!.AsArray().Select(d => d!["role"]!.GetValue<string>()));
         Assert.Equal(["Mockup v1", "Looks buildable."], data["messages"]!.AsArray().Select(m => m!["body"]!.GetValue<string>()));
@@ -105,7 +106,11 @@ public class MeetRunTests
     {
         var (w, thread) = Thread("ui-ux");
         using var _ = w;
-        var backend = new ScriptedBackend(w, (_, _) => null);
+        var backend = new ScriptedBackend(w, (turn, _) =>
+        {
+            ThreadCommands.Read(w.Worktree, turn.ThreadId, true, MeetingWorkshop.AsRole(turn.Role.Name));
+            return null;
+        });
 
         var outcome = MeetRunner.Run(w.Worktree, thread, backend, Options, MeetingWorkshop.Lead);
 

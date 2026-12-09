@@ -30,7 +30,8 @@ public interface IRoleBackend
     TurnResult RunTurn(RoleTurn turn);
 }
 
-public sealed record MeetOptions(TimeSpan TurnTimeout, decimal? MaxCost);
+/// <param name="Sforge">The sforge executable the roles call; null when the caller is not sforge itself (a test host).</param>
+public sealed record MeetOptions(TimeSpan TurnTimeout, decimal? MaxCost, string? Sforge = null);
 
 /// <summary>One wake of <c>meet run</c>, as its summary reports it.</summary>
 public sealed record Delivery(string Role, IReadOnlyList<string> Messages, string? SessionId, string End, decimal? Cost);
@@ -61,9 +62,24 @@ public static class MeetRunner
     /// <summary>Messages in a thread that stop the run whatever happens (ROLE-16).</summary>
     public const int MessageLimit = 60;
 
-    /// <summary>The sentence that wakes a role; plain text, so no quoting can break a background start.</summary>
-    public static string WakeSentence(string threadId) =>
-        $"New messages for you in thread {threadId}: run sforge thread read {threadId} --new";
+    /// <summary>
+    /// The sentence that wakes a role: the read and the post command with <paramref name="sforge"/> as the role types
+    /// it (<see cref="CommandOf"/>). Plain text, so no quoting can break a background start, except the quotes of a
+    /// path that holds a space.
+    /// </summary>
+    public static string WakeSentence(string threadId, string sforge = "sforge") =>
+        $"New messages for you in thread {threadId}: run {sforge} thread read {threadId} --new, " +
+        $"then answer with {sforge} thread post {threadId} --to <participant> --body <text> (options: {sforge} help thread)";
+
+    /// <summary>
+    /// How a role types <paramref name="executable"/> in its shell (command-form): forward slashes, which Git Bash
+    /// keeps, quoted only when the path holds a space. The headless allow-list names the same text.
+    /// </summary>
+    public static string CommandOf(string executable)
+    {
+        var path = executable.Replace('\\', '/');
+        return path.Contains(' ') ? $"\"{path}\"" : path;
+    }
 
     /// <summary>Seconds between two looks at a background session's state file.</summary>
     internal static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(2);
@@ -91,6 +107,7 @@ public static class MeetRunner
         }
 
         var workshopId = ReqFile.Load(store.Workshop.ReqPath).Id ?? Path.GetFileName(store.Workshop.WorktreePath);
+        var sforge = options.Sforge is null ? "sforge" : CommandOf(options.Sforge);
         var delivered = LoadDelivered(store, info.Id);
         var before = store.Messages(info.Id);
         var seenRefs = before.SelectMany(m => m.Refs).ToHashSet(StringComparer.Ordinal);
@@ -98,6 +115,7 @@ public static class MeetRunner
         var posted = new List<ThreadMessage>();
         var deliveries = new List<Delivery>();
         var notes = new List<string>();
+        var quiet = new List<string>();
         var withoutProgress = 0;
         var runCost = 0m;
         string? decisionRequest = null;
@@ -118,7 +136,7 @@ public static class MeetRunner
             if (next is null)
             {
                 reason = StopReasons.Idle;
-                notes.Add("Nothing is left to deliver: every role has answered.");
+                notes.Add(quiet.Count == 0 ? "Nothing is left to deliver: every role has answered." : "Nothing is left to deliver.");
                 break;
             }
 
@@ -133,7 +151,26 @@ public static class MeetRunner
             }
 
             var result = backend.RunTurn(new RoleTurn(role, workshopId, store.Workshop.WorktreePath, info.Id,
-                WakeSentence(info.Id), options.TurnTimeout));
+                WakeSentence(info.Id, sforge), options.TurnTimeout));
+
+            var all = store.Messages(info.Id);
+            var fresh = all.Where(m => !known.Contains(m.Id)).ToList();
+            var answered = fresh.Any(m => m.From == roleName);
+            var read = store.ReadIds(info.Id, roleName).Overlaps(messageIds);
+
+            // silent-turn-fails: a role that ended without reading or posting never saw its messages.
+            if (result.End == TurnEnd.Done && !answered && !read)
+            {
+                result = result with
+                {
+                    End = TurnEnd.Failed,
+                    Detail = $"it ended its turn without reading its messages or posting; check that the session can run {sforge}",
+                };
+            }
+            else if (result.End == TurnEnd.Done && !answered && !quiet.Contains(roleName))
+            {
+                quiet.Add(roleName);
+            }
 
             // A failed start may not have reached the role: its messages wait for the next run.
             if (result.End != TurnEnd.Failed)
@@ -150,8 +187,6 @@ public static class MeetRunner
                 store.SaveInfo(current);
             }
 
-            var all = store.Messages(info.Id);
-            var fresh = all.Where(m => !known.Contains(m.Id)).ToList();
             known.UnionWith(fresh.Select(m => m.Id));
             posted.AddRange(fresh);
 
@@ -221,6 +256,8 @@ public static class MeetRunner
             }
         }
 
+        // read-without-answer: not a failure, but the lead should know who stayed silent.
+        notes.AddRange(quiet.Select(r => $"{r} read its messages but posted nothing."));
         var text = new StringBuilder($"meet run {info.Id} stopped: {reason}.");
         foreach (var note in notes)
         {
@@ -236,7 +273,7 @@ public static class MeetRunner
 
         var costs = (store.LoadInfo(info.Id) ?? info).Costs;
         return new Outcome(exitCode, text.ToString(),
-            new { thread = info.Id, stopReason = reason, deliveries, messages = posted, decisionRequest, runCost, costs });
+            new { thread = info.Id, stopReason = reason, deliveries, messages = posted, decisionRequest, readWithoutAnswer = quiet, runCost, costs });
     }
 
     /// <summary>

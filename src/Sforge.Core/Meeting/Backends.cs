@@ -418,17 +418,21 @@ public sealed class HeadlessBackend(IProcessRunner runner, string sforgePath, st
 
     /// <summary>
     /// A headless session cannot ask: it may run sforge thread commands and read; a role that may edit may also use
-    /// the edit tools (the pre-edit hook keeps a scratch role inside <c>.sforge/scratch</c>).
+    /// the edit tools (the pre-edit hook keeps a scratch role inside <c>.sforge/scratch</c>). The first entry is the
+    /// command the wake sentence names (command-form): Claude Code matches the rule against the command text.
     /// </summary>
     private string AllowedTools(RoleAccess access)
     {
-        var tools = new List<string> { $"Bash({SforgePath} thread *)", "Bash(sforge thread *)", "Read", "Glob", "Grep" };
+        var tools = new List<string>
+        {
+            $"Bash({MeetRunner.CommandOf(SforgePath)} thread *)", $"Bash({SforgePath} thread *)", "Bash(sforge thread *)", "Read", "Glob", "Grep",
+        };
         if (access != RoleAccess.Read)
         {
             tools.AddRange(["Edit", "Write", "MultiEdit"]);
         }
 
-        return string.Join(",", tools);
+        return string.Join(",", tools.Distinct(StringComparer.Ordinal));
     }
 
     private static JsonNode? Parse(string line)

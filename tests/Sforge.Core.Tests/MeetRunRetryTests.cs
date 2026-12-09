@@ -18,7 +18,12 @@ public class MeetRunRetryTests
 
         Assert.Equal(ExitCodes.Error, first.ExitCode);
         Assert.Contains("Workspace not trusted.", first.Message);
-        var working = new ScriptedBackend(w, (_, _) => null);
+        // The role reads its messages (silent-turn-fails: a turn that reads nothing fails again).
+        var working = new ScriptedBackend(w, (turn, _) =>
+        {
+            ThreadCommands.Read(w.Worktree, turn.ThreadId, true, MeetingWorkshop.AsRole(turn.Role.Name));
+            return null;
+        });
         var second = MeetRunner.Run(w.Worktree, thread, working, Options, MeetingWorkshop.Lead);
         Assert.Equal(["ui-ux"], working.Turns.Select(t => t.Role.Name));
         Assert.Equal(StopReasons.Idle, MeetingWorkshop.DataOf(second)["stopReason"]!.GetValue<string>());
