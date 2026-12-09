@@ -87,7 +87,7 @@ public static partial class ReleaseService
             }
         }
 
-        var changes = ReleasePlan.Changes(task, LastRelease(task, config) is { } last ? $"{last}..HEAD" : "HEAD", config,
+        var changes = ReleasePlan.Changes(task, ReleasePlan.LastRelease(task, config, "HEAD") is { } last ? $"{last}..HEAD" : "HEAD", config,
             pullRequests ?? ReleasePlan.DefaultLookup(config));
         var section = ReleasePlan.Changelog(version, DateOnly.FromDateTime(now.Date), changes.Entries);
         var changelogPath = Path.Combine(worktree, config.Changelog);
@@ -354,11 +354,6 @@ public static partial class ReleaseService
             git.TryRun("worktree", "remove", "--force", temp);
         }
     }
-
-    private static string? LastRelease(GitRunner git, SforgeConfig config) =>
-        git.TryRun("tag", "--merged", "HEAD", "--list", "v*", "--sort=-v:refname").Output
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(t => t.Trim())
-            .FirstOrDefault(t => Regex.IsMatch(t, @"^v\d+\.\d+\.\d+$"));
 
     private static bool IsInside(string path, string folder)
     {
