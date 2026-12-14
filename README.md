@@ -46,5 +46,10 @@ another session than the state. `sessions` gives each session on its own, newest
 ```
 
 `id` is the Claude Code session id, so a reader can leave out the sessions it started itself. A workshop without
-sessions has an empty array; an older CLI has no `sessions` field. A session that is interrupted or killed, or that
-leaves the workshop's folder during a turn, stays `running`, because no Stop hook writes its end there.
+sessions has an empty array; an older CLI has no `sessions` field.
+
+The hooks write the states and their times to files, but no hook runs when a turn is interrupted or claude is killed.
+So when a file says `running` or `waiting`, `sforge list` asks `claude agents --json` once and shows what claude says
+about that session id; the times stay those of the hooks. A session that claude does not list is `idle` when
+`CLAUDE_CONFIG_DIR` (default `~/.claude`) holds its transcript; otherwise it may belong to another config folder. Then,
+and when claude gives no usable answer within 3 seconds, the state in the file is shown.

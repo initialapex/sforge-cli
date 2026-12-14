@@ -105,7 +105,10 @@ public static class Program
                     _ => UsageError(stderr, "Usage: sforge progress init | show | set <step id> <done|doing|todo|na> [--note \"...\"]"),
                 };
             case "list":
-                return Write(TaskService.List(cwd), parsed, stdout, stderr);
+                return Write(TaskService.List(cwd, new ClaudeSessions(
+                    new ProcessRunner(),
+                    Environment.GetEnvironmentVariable(ClaudeSessions.ConfigVariable),
+                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))), parsed, stdout, stderr);
             case "abandon":
                 return parsed.Positional.Count < 2
                     ? UsageError(stderr, "abandon needs the task id: sforge abandon <id> [--reason \"...\"] [--yes]")
