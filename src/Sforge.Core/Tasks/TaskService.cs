@@ -116,7 +116,11 @@ public static partial class TaskService
                   progress = progress?.ExitCode == ExitCodes.Ok });
     }
 
-    public static Outcome List(string directory)
+    /// <summary>
+    /// The unfinished workshops with their state. With <paramref name="claude"/> the state of each session is checked
+    /// with claude; without it, it is what the session files say.
+    /// </summary>
+    public static Outcome List(string directory, ClaudeSessions? claude = null)
     {
         var location = RepoLocation.Find(directory);
         if (location is null)
@@ -124,7 +128,8 @@ public static partial class TaskService
             return Outcome.Error($"{directory} is not inside a git repository.");
         }
 
-        var workshops = FindWorkshops(location.MainRoot);
+        IReadOnlyList<WorkshopInfo> workshops = FindWorkshops(location.MainRoot);
+        workshops = claude?.WithRealStates(workshops) ?? workshops;
         if (workshops.Count == 0)
         {
             return Outcome.Ok("No unfinished workshops.", new { workshops });
