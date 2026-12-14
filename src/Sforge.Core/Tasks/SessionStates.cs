@@ -81,9 +81,12 @@ public static class SessionStates
     public static SessionState? Load(Workshop workshop, string sessionId) => TryLoad(PathOf(workshop, sessionId));
 
     /// <summary>waiting if any session waits, else running if any runs, else idle.</summary>
-    public static string Aggregate(IEnumerable<SessionState> sessions)
+    public static string Aggregate(IEnumerable<SessionState> sessions) => Aggregate(sessions.Select(s => s.State));
+
+    /// <inheritdoc cref="Aggregate(IEnumerable{SessionState})"/>
+    public static string Aggregate(IEnumerable<string> sessionStates)
     {
-        var states = sessions.Select(s => s.State).ToHashSet(StringComparer.Ordinal);
+        var states = sessionStates.ToHashSet(StringComparer.Ordinal);
         return states.Contains("waiting") ? "waiting" : states.Contains("running") ? "running" : "idle";
     }
 
@@ -100,7 +103,7 @@ public static class SessionStates
         {
             return File.Exists(path) ? JsonSerializer.Deserialize<SessionState>(File.ReadAllText(path), JsonOptions) : null;
         }
-        catch (Exception ex) when (ex is JsonException or IOException)
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
             return null;
         }
