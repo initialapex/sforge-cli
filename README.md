@@ -29,3 +29,22 @@ For a release, run it on the tagged commit: the executable reports the tag's ver
 Run `sforge help`; `sforge <command> --help` (or `-h`, or `sforge help <command>`) shows one command and never
 runs it. Add `--json` for machine-readable output.
 Exit codes: `0` ok, `1` error, `3` needs the developer's confirmation, `64` usage error.
+
+### Session states in `sforge list --json`
+
+Each entry of `data.workshops` merges its sessions into one `state` (`waiting` if any session waits, else
+`running` if any runs, else `idle`) and `stateUpdatedAt`, the newest time of all sessions, which can come from
+another session than the state. `sessions` gives each session on its own, newest first:
+
+```json
+"state": "waiting",
+"stateUpdatedAt": "2026-12-14T13:30:00+08:00",
+"sessions": [
+  { "id": "0b6f2c1e-5d1a-4c7e-9f33-2a8d1e4b7c90", "role": "lead", "state": "idle", "updatedAt": "2026-12-14T13:30:00+08:00" },
+  { "id": "7e91d4a3-88b2-4f06-a1c5-6d3f0e2b9a14", "role": "ui-ux", "state": "waiting", "updatedAt": "2026-12-14T13:25:00+08:00" }
+]
+```
+
+`id` is the Claude Code session id, so a reader can leave out the sessions it started itself. A workshop without
+sessions has an empty array; an older CLI has no `sessions` field. A session that is interrupted or killed, or that
+leaves the workshop's folder during a turn, stays `running`, because no Stop hook writes its end there.

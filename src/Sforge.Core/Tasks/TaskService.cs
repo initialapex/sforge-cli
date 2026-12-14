@@ -25,7 +25,11 @@ public sealed record WorkshopInfo(
     string Branch,
     string Path,
     string State,
-    DateTimeOffset? StateUpdatedAt);
+    DateTimeOffset? StateUpdatedAt,
+    IReadOnlyList<WorkshopSession> Sessions);
+
+/// <summary>One Claude Code session of a workshop as reported by <c>sforge list --json</c>; <c>Id</c> is its claude session id.</summary>
+public sealed record WorkshopSession(string Id, string Role, string State, DateTimeOffset UpdatedAt);
 
 /// <summary>Creates, lists, abandons, and closes workshops (W-02, W-07a, W-08b, W-11, T0-4b).</summary>
 public static partial class TaskService
@@ -169,7 +173,9 @@ public static partial class TaskService
                         branch ?? req.Branch ?? string.Empty,
                         path,
                         SessionStates.Aggregate(sessions),
-                        sessions.Count == 0 ? null : sessions.Max(s => s.UpdatedAt)));
+                        sessions.Count == 0 ? null : sessions.Max(s => s.UpdatedAt),
+                        sessions.OrderByDescending(s => s.UpdatedAt).ThenBy(s => s.SessionId, StringComparer.Ordinal)
+                            .Select(s => new WorkshopSession(s.SessionId, s.Role, s.State, s.UpdatedAt)).ToList()));
                 }
 
                 path = null;
