@@ -280,4 +280,27 @@ public sealed class LiveSessionStateTests : IDisposable
             file.SetAccessControl(security);
         }
     }
+
+    /// <summary>One conversation resumed in two terminals: claude lists its id twice.</summary>
+    [Theory]
+    [InlineData("idle", "busy", "running")]
+    [InlineData("busy", "waiting", "waiting")]
+    [InlineData("idle", "idle", "idle")]
+    public void List_TakesTheMostUrgentStatusOfASessionListedTwice(string first, string second, string expected)
+    {
+        FileSays("resumed", AgentState.Running);
+        _claude.Lists(("resumed", first), ("resumed", second));
+
+        Assert.Equal(expected, StateOf(Workshop(List())));
+    }
+
+    [Fact]
+    public void List_ReadsTheAnswerBesideAnErrorLine()
+    {
+        FileSays("interrupted", AgentState.Running);
+        _claude.Lists(("interrupted", "idle"));
+        _claude.Answer = _claude.Answer with { Output = ["stderr: a warning", .. _claude.Answer.Output] };
+
+        Assert.Equal("idle", StateOf(Workshop(List())));
+    }
 }
