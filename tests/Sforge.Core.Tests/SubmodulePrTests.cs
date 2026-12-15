@@ -249,4 +249,20 @@ public sealed class SubmodulePrTests : IDisposable
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(20), $"The check took {clock.Elapsed}.");
         Assert.True(lib.OnTarget);
     }
+
+    [Fact]
+    [Trait("AC", "submodule-pr.fetch-failed")]
+    public void AMissingCommitWhoseFetchFails_IsReportedAsAFailedFetch()
+    {
+        AddLib();
+        var commit = CommitElsewhereAndPoint(pushTo: "feat/elsewhere");
+        Lib.Run("remote", "set-url", "origin", Path.Combine(_top, "gone.git"));
+
+        var lib = Assert.Single(Check());
+        Assert.False(lib.OnTarget);
+        Assert.Contains(commit[..7], lib.Problem);
+        Assert.Contains("fetch", lib.Problem);
+        Assert.DoesNotContain("push", lib.Problem);
+        Assert.DoesNotContain("not on its target branch", lib.Problem);
+    }
 }
