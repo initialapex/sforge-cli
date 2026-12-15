@@ -135,13 +135,16 @@ public static class Submodules
         {
             // Another checkout moved the pointer: the commit may be on the remote already. Its .sforge.json decides
             // the target branch, so it has to be here before anything is judged.
-            git.TryRun(fetchTimeout, "fetch", "-q", "origin");
+            // The remote's name is in that .sforge.json too, so every remote is fetched.
+            var fetched = git.TryRun(fetchTimeout, "fetch", "-q", "--all");
             if (!HasCommit(git, commit))
             {
                 var origin = git.TryRun("remote", "get-url", "origin") is { Success: true } o ? o.Output : null;
-                return new SubmoduleState(path, commit, origin, "unknown", null, null, false,
-                    $"Submodule {path} points at {Short(commit)}, which neither this checkout of {path} nor its remote has: "
-                    + "push that commit from where it was made, then check again.");
+                return new SubmoduleState(path, commit, origin, "unknown", null, null, false, fetched.Success
+                    ? $"Submodule {path} points at {Short(commit)}, which neither this checkout of {path} nor its remote has: "
+                      + "push that commit from where it was made, then check again."
+                    : $"Submodule {path} points at {Short(commit)}, which this checkout of {path} does not have, and fetching "
+                      + $"its remote failed ({FirstLine(fetched.StdErr)}): check the connection, then check again.");
             }
         }
 
@@ -232,6 +235,9 @@ public static class Submodules
 
         return PlatformDetector.Detect(url, glabStatus);
     }
+
+    private static string FirstLine(string text) =>
+        text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? "no message";
 
     private static string Short(string commit) => commit.Length > 7 ? commit[..7] : commit;
 }
