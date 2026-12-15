@@ -36,7 +36,8 @@ public static class Submodules
     /// <paramref name="glabStatus"/> answers <c>glab auth status</c> for a host that is neither github.com nor
     /// named gitlab; it is only asked when the root is on GitHub or GitLab.
     /// </summary>
-    public static IReadOnlyList<SubmoduleState> Changed(string worktree, string baseRef, string rootPlatform, Func<string?> glabStatus)
+    public static IReadOnlyList<SubmoduleState> Changed(string worktree, string baseRef, string rootPlatform, Func<string?> glabStatus,
+        TimeSpan? fetchTimeout = null)
     {
         var git = new GitRunner(worktree);
         var head = Gitlinks(git, "HEAD");
