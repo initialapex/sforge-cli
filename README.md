@@ -60,10 +60,12 @@ A root PR may open only when every submodule pointer the task changed (between t
 and HEAD) points at a commit on that submodule's target branch; `sforge check pr` lists one problem per submodule
 that does not. Only direct submodules are checked, not nested ones.
 
-The target branch is `baseBranch` of the submodule's `.sforge.json` at the pointed commit; without that file, the
-default branch of the submodule's remote (`<remote>/HEAD`), then `main`, then `master`. The check fetches the target
-branch first, so a merge on the server counts; offline, what is already fetched decides. A submodule on GitHub under
-a GitLab root, or the other way round, is reported as not supported.
+The target branch is `baseBranch` of the submodule's `.sforge.json` at the pointed commit (`develop` when the file
+leaves it out, as in any sforge repository); without that file, the default branch of the submodule's remote
+(`<remote>/HEAD`), then `main`, then `master`. The check fetches the target branch first, so a merge on the server
+counts, and fetches the remote when the checkout lacks the pointed commit; a commit the remote lacks too is reported
+with the instruction to push it. A fetch gives up after 60 seconds; then, as offline, what is already fetched decides.
+A submodule on GitHub under a GitLab root, or the other way round, is reported as not supported.
 
 `sforge pr submodules --json` lists the changed submodules in `data.submodules`, each with `path`, `commit`, `url`,
 `platform`, `target`, `targetSource` (`.sforge.json`, `remote default`, or `fallback`), `onTarget`, and `problem`
