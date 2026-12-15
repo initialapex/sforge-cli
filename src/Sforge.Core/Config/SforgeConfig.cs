@@ -157,7 +157,8 @@ public sealed class SforgeConfig
     private static string? FindText(string mainRoot) =>
         RepositoryText(mainRoot) ?? (SetupWorkshop(mainRoot) is { } pending ? File.ReadAllText(PathFor(pending)) : null);
 
-    private static SforgeConfig Parse(string text)
+    /// <summary>Reads the settings from the text of a <c>.sforge.json</c>.</summary>
+    public static SforgeConfig Parse(string text)
     {
         var config = JsonSerializer.Deserialize<SforgeConfig>(text, JsonOptions)
             ?? throw new InvalidDataException($"{FileName} is empty.");

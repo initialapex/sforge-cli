@@ -29,6 +29,7 @@ public static class PrCommands
             problems.Add(locked.Message);
         }
 
+        problems.AddRange(Submodules.Problems(workshop, req.Base));
         return problems;
     }
 
