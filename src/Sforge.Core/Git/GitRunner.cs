@@ -25,7 +25,13 @@ public sealed class GitRunner(string workingDirectory)
     public string WorkingDirectory { get; } = workingDirectory;
 
     /// <summary>Runs git and returns the result without throwing on a non-zero exit code.</summary>
-    public GitResult TryRun(params string[] args)
+    public GitResult TryRun(params string[] args) => TryRun(Timeout.InfiniteTimeSpan, args);
+
+    /// <summary>
+    /// Runs git like <see cref="TryRun(string[])"/>, but kills git and its children (ssh, a credential helper) when it
+    /// runs longer than <paramref name="timeout"/>; the result then has exit code -1.
+    /// </summary>
+    public GitResult TryRun(TimeSpan timeout, params string[] args)
     {
         var info = new ProcessStartInfo("git")
         {
@@ -51,6 +57,13 @@ public sealed class GitRunner(string workingDirectory)
         process.StandardInput.Close();
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(timeout))
+        {
+            process.Kill(entireProcessTree: true);
+            process.WaitForExit();
+            return new GitResult(-1, stdout.Result, $"git {string.Join(' ', args)} timed out after {timeout.TotalSeconds:0} s.");
+        }
+
         process.WaitForExit();
         return new GitResult(process.ExitCode, stdout.Result, stderr.Result);
     }

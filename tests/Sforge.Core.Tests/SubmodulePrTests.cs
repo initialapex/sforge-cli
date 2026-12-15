@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Sforge.Core.Git;
 using Sforge.Core.Tasks;
 using Sforge.Core.Verify;
@@ -61,6 +62,28 @@ public sealed class SubmodulePrTests : IDisposable
         _git.Run("add", "lib");
         _git.Run("commit", "-q", "-m", $"feat: point lib at {message}");
         return Lib.Run("rev-parse", "HEAD").Output;
+    }
+
+    /// <summary>
+    /// Commits in a second clone of lib's remote, pushes the commit to <paramref name="pushTo"/> when given, and points
+    /// the root at it, so lib's checkout in the worktree does not have that commit.
+    /// </summary>
+    private string CommitElsewhereAndPoint(string? pushTo)
+    {
+        var other = Path.Combine(_top, "libother");
+        new GitRunner(_top).Run("clone", "-q", Path.Combine(_top, "lib.git"), other);
+        var git = new GitRunner(other);
+        TempRepo.Configure(git);
+        _repo.Commit(git, "lib.txt", "elsewhere", "lib elsewhere");
+        var commit = git.Run("rev-parse", "HEAD").Output;
+        if (pushTo is not null)
+        {
+            git.Run("push", "-q", "origin", $"HEAD:refs/heads/{pushTo}");
+        }
+
+        _git.Run("update-index", "--cacheinfo", $"160000,{commit},lib");
+        _git.Run("commit", "-q", "-m", "feat: point lib at a commit made elsewhere");
+        return commit;
     }
 
     private IReadOnlyList<SubmoduleState> Check(string rootPlatform = "none") =>
@@ -181,5 +204,65 @@ public sealed class SubmodulePrTests : IDisposable
         var lib = Assert.Single(Check());
         Assert.False(lib.OnTarget);
         Assert.Contains("git submodule update --init lib", lib.Problem);
+    }
+
+    [Fact]
+    [Trait("AC", "submodule-pr.missing-commit")]
+    public void APointedCommitOnlyOnTheRemote_IsFetchedBeforeItIsJudged()
+    {
+        AddLib(sforgeJson: "{ \"version\": 1, \"baseBranch\": \"develop\" }\n");
+        var commit = CommitElsewhereAndPoint(pushTo: "feat/elsewhere");
+
+        var lib = Assert.Single(Check());
+        Assert.Equal("develop", lib.Target);
+        Assert.Equal(".sforge.json", lib.TargetSource);
+        Assert.False(lib.OnTarget);
+        Assert.Contains(commit[..7], lib.Problem);
+    }
+
+    [Fact]
+    [Trait("AC", "submodule-pr.missing-commit")]
+    public void APointedCommitThatNeitherTheCheckoutNorTheRemoteHas_AsksToPushIt()
+    {
+        AddLib();
+        var commit = CommitElsewhereAndPoint(pushTo: null);
+
+        var lib = Assert.Single(Check());
+        Assert.False(lib.OnTarget);
+        Assert.Contains(commit[..7], lib.Problem);
+        Assert.Contains("push", lib.Problem);
+        Assert.DoesNotContain("not on its target branch", lib.Problem);
+    }
+
+    [Fact]
+    [Trait("AC", "submodule-pr.fetch-timeout")]
+    public void AFetchThatHangs_GivesUpAndJudgesWhatIsFetched()
+    {
+        AddLib();
+        Lib.Run("remote", "set-url", "origin", "ssh://git.example.invalid/lib.git");
+        Lib.Run("config", "core.sshCommand", "sleep 30; true");
+
+        var clock = Stopwatch.StartNew();
+        var lib = Assert.Single(Submodules.Changed(_worktree, "develop", "none", () => null, TimeSpan.FromSeconds(2)));
+        clock.Stop();
+
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(20), $"The check took {clock.Elapsed}.");
+        Assert.True(lib.OnTarget);
+    }
+
+    [Fact]
+    [Trait("AC", "submodule-pr.fetch-failed")]
+    public void AMissingCommitWhoseFetchFails_IsReportedAsAFailedFetch()
+    {
+        AddLib();
+        var commit = CommitElsewhereAndPoint(pushTo: "feat/elsewhere");
+        Lib.Run("remote", "set-url", "origin", Path.Combine(_top, "gone.git"));
+
+        var lib = Assert.Single(Check());
+        Assert.False(lib.OnTarget);
+        Assert.Contains(commit[..7], lib.Problem);
+        Assert.Contains("fetch", lib.Problem);
+        Assert.DoesNotContain("push", lib.Problem);
+        Assert.DoesNotContain("not on its target branch", lib.Problem);
     }
 }

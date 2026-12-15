@@ -29,14 +29,17 @@ public sealed record SubmoduleState(
 public static class Submodules
 {
     private const string GitlinkMode = "160000";
+    private static readonly TimeSpan DefaultFetchTimeout = TimeSpan.FromSeconds(60);
     private static readonly string[] FallbackBranches = ["main", "master"];
 
     /// <summary>
     /// The direct submodules whose pointer differs between the merge base with <paramref name="baseRef"/> and HEAD.
     /// <paramref name="glabStatus"/> answers <c>glab auth status</c> for a host that is neither github.com nor
-    /// named gitlab; it is only asked when the root is on GitHub or GitLab.
+    /// named gitlab; it is only asked when the root is on GitHub or GitLab. Each fetch gives up after
+    /// <paramref name="fetchTimeout"/> (60 seconds by default) and what is already fetched decides, as offline.
     /// </summary>
-    public static IReadOnlyList<SubmoduleState> Changed(string worktree, string baseRef, string rootPlatform, Func<string?> glabStatus)
+    public static IReadOnlyList<SubmoduleState> Changed(string worktree, string baseRef, string rootPlatform, Func<string?> glabStatus,
+        TimeSpan? fetchTimeout = null)
     {
         var git = new GitRunner(worktree);
         var head = Gitlinks(git, "HEAD");
@@ -48,9 +51,10 @@ public static class Submodules
         var mergeBase = git.TryRun("merge-base", baseRef, "HEAD");
         var before = mergeBase.Success ? Gitlinks(git, mergeBase.Output) : new Dictionary<string, string>();
         var hosted = rootPlatform is "github" or "gitlab";
+        var timeout = fetchTimeout ?? DefaultFetchTimeout;
         return head
             .Where(link => !before.TryGetValue(link.Key, out var old) || old != link.Value)
-            .Select(link => Inspect(worktree, link.Key, link.Value, rootPlatform, hosted ? glabStatus : () => null))
+            .Select(link => Inspect(worktree, link.Key, link.Value, rootPlatform, hosted ? glabStatus : () => null, timeout))
             .ToList();
     }
 
@@ -116,7 +120,8 @@ public static class Submodules
         return links;
     }
 
-    private static SubmoduleState Inspect(string worktree, string path, string commit, string rootPlatform, Func<string?> glabStatus)
+    private static SubmoduleState Inspect(string worktree, string path, string commit, string rootPlatform, Func<string?> glabStatus,
+        TimeSpan fetchTimeout)
     {
         var folder = Path.Combine(worktree, path.Replace('/', Path.DirectorySeparatorChar));
         if (!IsCheckedOut(folder))
@@ -126,6 +131,23 @@ public static class Submodules
         }
 
         var git = new GitRunner(folder);
+        if (!HasCommit(git, commit))
+        {
+            // Another checkout moved the pointer: the commit may be on the remote already. Its .sforge.json decides
+            // the target branch, so it has to be here before anything is judged.
+            // The remote's name is in that .sforge.json too, so every remote is fetched.
+            var fetched = git.TryRun(fetchTimeout, "fetch", "-q", "--all");
+            if (!HasCommit(git, commit))
+            {
+                var origin = git.TryRun("remote", "get-url", "origin") is { Success: true } o ? o.Output : null;
+                return new SubmoduleState(path, commit, origin, "unknown", null, null, false, fetched.Success
+                    ? $"Submodule {path} points at {Short(commit)}, which neither this checkout of {path} nor its remote has: "
+                      + "push that commit from where it was made, then check again."
+                    : $"Submodule {path} points at {Short(commit)}, which this checkout of {path} does not have, and fetching "
+                      + $"its remote failed ({FirstLine(fetched.StdErr)}): check the connection, then check again.");
+            }
+        }
+
         var config = ConfigAt(git, commit);
         var remote = config?.Remote ?? "origin";
         var url = git.TryRun("remote", "get-url", remote) is { Success: true } got ? got.Output : null;
@@ -148,7 +170,7 @@ public static class Submodules
         if (url is not null)
         {
             // A merge on the server shows only after a fetch; offline, what is already fetched decides.
-            git.TryRun("fetch", "-q", remote, target);
+            git.TryRun(fetchTimeout, "fetch", "-q", remote, target);
         }
 
         var reference = git.RemoteBranchExists(remote, target) ? $"{remote}/{target}" : git.BranchExists(target) ? target : null;
@@ -158,6 +180,9 @@ public static class Submodules
             : $"Submodule {path} points at {Short(commit)}, which is not on its target branch {target} yet: "
               + "open its PR or MR, wait until it is merged, then point the root at the merged commit.");
     }
+
+    private static bool HasCommit(GitRunner git, string commit) =>
+        git.TryRun("cat-file", "-e", $"{commit}^{{commit}}").Success;
 
     private static bool IsCheckedOut(string folder) =>
         Directory.Exists(folder) && (Directory.Exists(Path.Combine(folder, ".git")) || File.Exists(Path.Combine(folder, ".git")));
@@ -210,6 +235,9 @@ public static class Submodules
 
         return PlatformDetector.Detect(url, glabStatus);
     }
+
+    private static string FirstLine(string text) =>
+        text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? "no message";
 
     private static string Short(string commit) => commit.Length > 7 ? commit[..7] : commit;
 }
