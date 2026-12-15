@@ -163,9 +163,12 @@ public static class Program
             case "lessons":
                 return RunLessons(parsed, cwd, stdout, stderr);
             case "pr":
-                return parsed.Positional.ElementAtOrDefault(1) == "body"
-                    ? Write(PrCommands.Body(cwd), parsed, stdout, stderr)
-                    : UsageError(stderr, "Usage: sforge pr body");
+                return parsed.Positional.ElementAtOrDefault(1) switch
+                {
+                    "body" => Write(PrCommands.Body(cwd), parsed, stdout, stderr),
+                    "submodules" => Write(Submodules.Run(cwd), parsed, stdout, stderr),
+                    _ => UsageError(stderr, "Usage: sforge pr body | submodules"),
+                };
             case "serial":
                 return RunSerial(parsed, stdout, stderr);
             case "ui":
@@ -614,6 +617,7 @@ public static class Program
           lessons export --to <folder> [--dry-run]         Write the lessons about sforge itself, without project details
           check pr                                         Check that the PR may open
           pr body                                          Draft the PR description into .sforge/pr-body.md
+          pr submodules                                    List the changed submodules and their target branches
           ui launch | doctor | tree | click | type | select | read | wait | screenshot | close
                                                            Drive a WPF app by AutomationId (run 'sforge ui' for options)
           serial list | expect | log | doctor --port <COMn> ...

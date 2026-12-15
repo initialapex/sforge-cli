@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Features
+
+- `sforge check pr` blocks the root PR while a submodule pointer that the task changed is not on that submodule's target branch (`baseBranch` of its `.sforge.json`, else its remote's default branch, then `main`, then `master`); `sforge pr submodules` lists those submodules with their platform and target branch. One level of submodules; mixed GitHub/GitLab is reported as not supported
+
 ## v0.2.0 (2026-12-09)
 
 ### Features
