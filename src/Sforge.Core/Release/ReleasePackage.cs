@@ -59,6 +59,11 @@ public static partial class ReleaseService
             return Outcome.Error(versionError!);
         }
 
+        if (resolved.Contains('-', StringComparison.Ordinal) && !config.AllowsPreReleases)
+        {
+            return Outcome.Error($"No package of {resolved}: {ReleasePlan.PreReleasesForbidden}");
+        }
+
         if (git.Run("status", "--porcelain", "--untracked-files=no").Output.Length > 0)
         {
             return Outcome.Error("The worktree has uncommitted changes in tracked files: a package is made from a commit. Commit them first.");

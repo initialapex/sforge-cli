@@ -68,6 +68,16 @@ public sealed class SforgeConfig
     /// <summary>The changelog the release flow writes the new section into.</summary>
     public string Changelog { get; set; } = "CHANGELOG.md";
 
+    /// <summary>
+    /// False: the release commands refuse every pre-release version (alpha, beta, rc, X.Y.Z-suffix), for a repository
+    /// that releases only final versions. Empty: pre-releases are allowed.
+    /// </summary>
+    public bool? PreReleases { get; set; }
+
+    /// <summary>True unless <see cref="PreReleases"/> is false.</summary>
+    [JsonIgnore]
+    public bool AllowsPreReleases => PreReleases ?? true;
+
     /// <summary>Meeting roles: who may be invited without asking, and the project's role definitions (roles-config).</summary>
     public Meeting.RolesSettings? Roles { get; set; }
 

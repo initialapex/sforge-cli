@@ -74,6 +74,11 @@ public static partial class ReleasePlan
         }
 
         var config = SforgeConfig.Locate(location);
+        if (preRelease is not null && !config.AllowsPreReleases)
+        {
+            return Outcome.Error($"No {preRelease} plan: {PreReleasesForbidden}");
+        }
+
         var git = new GitRunner(location.MainRoot);
         var develop = git.RemoteBranchExists(config.Remote, config.BaseBranch) ? $"{config.Remote}/{config.BaseBranch}" : config.BaseBranch;
         var tags = git.Run("tag", "--merged", develop, "--list", "v*", "--sort=-v:refname").Output
@@ -107,6 +112,11 @@ public static partial class ReleasePlan
                 + (leftOut is null ? string.Empty : $"\n{leftOut}\n"),
             new ReleaseRecommendation(lastTag, version, reason, entries, changelog, changes.LeftOut));
     }
+
+    /// <summary>The refusal of every release command that would make a pre-release when the setting forbids them.</summary>
+    internal const string PreReleasesForbidden =
+        $"{SforgeConfig.FileName} sets \"preReleases\": false: this repository releases only final versions. "
+        + "Release one with: sforge release start --version X.Y.Z";
 
     /// <summary>The platform's pull request titles: GitHub through gh; null elsewhere.</summary>
     internal static PullRequestLookup? DefaultLookup(SforgeConfig config) =>
