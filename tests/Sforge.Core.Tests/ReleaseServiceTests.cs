@@ -176,6 +176,35 @@ public sealed class ReleaseServiceTests : IDisposable
     }
 
     [Fact]
+    [Trait("AC", "close-rerun.release-finish")]
+    public void Finish_WhenTheFolderIsInUse_AdvisesARerunOfClose_WhichFinishesTheJob()
+    {
+        const string Id = "20261206-release-v1-1-0";
+        ReleaseService.Start(_repo.Root, "1.1.0", Now);
+        var held = Path.Combine(Worktree, ".sforge", "held.txt");
+        File.WriteAllText(held, "in use");
+        Outcome outcome;
+        using (new FileStream(held, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            outcome = ReleaseService.Finish(_repo.Root, confirmed: true);
+        }
+
+        Assert.True(outcome.ExitCode == ExitCodes.Ok, outcome.Message);
+        Assert.True(_repo.Git.IsAncestor("v1.1.0", "main"));
+        Assert.Contains("process", outcome.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("sforge close " + Id, outcome.Message);
+        Assert.DoesNotContain("git branch -D", outcome.Message);
+        Assert.True(_repo.Git.BranchExists("release/v1.1.0"));
+
+        var rerun = TaskService.Close(_repo.Root, Id);
+
+        Assert.True(rerun.ExitCode == ExitCodes.Ok, rerun.Message);
+        Assert.False(Directory.Exists(Worktree));
+        Assert.False(_repo.Git.BranchExists("release/v1.1.0"));
+        Assert.Contains("status: released\n", File.ReadAllText(Path.Combine(_repo.Root, ".sforge", "archive", Id, "workspace.md")).Replace("\r\n", "\n"));
+    }
+
+    [Fact]
     public void Finish_StopsTheBackgroundRoleSessionsOfTheWorkshop()
     {
         ReleaseService.Start(_repo.Root, "1.1.0", Now);

@@ -295,7 +295,10 @@ public static partial class TaskService
             archived = " " + archive.Message;
         }
 
-        if (RemoveWorkshop(git, mainRoot!, workshop, claude, archived.Trim()) is { } failed)
+        // abandon-scope: abandon keeps its manual clean-up advice; a re-run of abandon has no record to finish from.
+        var advice = $"Close what uses the folder (a shell or a program started in it), delete the folder, then from {mainRoot} run:\n" +
+            $"  git worktree prune\n  git branch -D {workshop.Branch}";
+        if (RemoveWorkshop(git, mainRoot!, workshop, claude, archived.Trim(), advice) is { } failed)
         {
             return failed;
         }
@@ -307,9 +310,10 @@ public static partial class TaskService
     /// <summary>
     /// Stops the workshop's background role sessions, which run in its folder (Windows does not delete a folder
     /// a process uses), then removes the worktree and the branch. An error outcome, keeping the branch, when the
-    /// folder cannot be removed.
+    /// folder cannot be removed; <paramref name="advice"/> tells the developer what to do then.
     /// </summary>
-    private static Outcome? RemoveWorkshop(GitRunner git, string mainRoot, WorkshopInfo workshop, Meeting.IProcessRunner? claude, string done)
+    private static Outcome? RemoveWorkshop(GitRunner git, string mainRoot, WorkshopInfo workshop, Meeting.IProcessRunner? claude, string done,
+        string advice)
     {
         Meeting.RoleSessions.StopBackground(workshop.Path, mainRoot, claude ?? new Meeting.ProcessRunner());
         var removed = git.TryRun("worktree", "remove", "--force", workshop.Path);
@@ -317,9 +321,7 @@ public static partial class TaskService
         {
             var before = done.Length > 0 ? done + " " : string.Empty;
             return Outcome.Error(
-                $"{before}Removing the worktree {workshop.Path} failed: {removed.StdErr.Trim()}\n" +
-                $"Close what uses the folder (a shell or a program started in it), delete the folder, then from {mainRoot} run:\n" +
-                $"  git worktree prune\n  git branch -D {workshop.Branch}",
+                $"{before}Removing the worktree {workshop.Path} failed: {removed.StdErr.Trim()}\n{advice}",
                 new { id = workshop.Id, branch = workshop.Branch, worktree = workshop.Path });
         }
 
@@ -336,7 +338,8 @@ public static partial class TaskService
         var found = FindOne(directory, id, out var mainRoot, out var workshop);
         if (found is not null)
         {
-            return found;
+            // rerun-record: no workshop, but a close may have archived the task and then failed to remove its folder.
+            return mainRoot is not null && workshop is null ? FinishPartialClose(mainRoot, id) ?? found : found;
         }
 
         var config = SforgeConfig.Locate(mainRoot!);
@@ -347,22 +350,10 @@ public static partial class TaskService
         }
 
         var study = workshop!.Type == TaskType.Study.ToKey();
-        if (study)
+        var refused = study ? StudyCloseRefusal(git, workshop) : UnmergedRefusal(git, config, workshop.Id, workshop.Branch);
+        if (refused is not null)
         {
-            if (StudyCloseRefusal(git, workshop) is { } refused)
-            {
-                return refused;
-            }
-        }
-        else
-        {
-            var lost = UnmergedCommits(git, config, workshop.Branch);
-            if (lost.Count > 0)
-            {
-                return Outcome.Error(
-                    $"{workshop.Branch} has {lost.Count} commit(s) that are not in '{config.BaseBranch}'. Close a task only after its PR is merged.",
-                    new { id = workshop.Id, unmergedCommits = lost });
-            }
+            return refused;
         }
 
         // archive-first: nothing is deleted until the archive is written. A release or hotfix workshop that release
@@ -378,7 +369,7 @@ public static partial class TaskService
         }
 
         // The merge (or, for a study, the absence of own commits) is verified above, so a forced branch delete loses nothing.
-        if (RemoveWorkshop(git, mainRoot!, workshop, claude, archive.Message) is { } failed)
+        if (RemoveWorkshop(git, mainRoot!, workshop, claude, archive.Message, RerunAdvice(mainRoot!, workshop.Id)) is { } failed)
         {
             return failed;
         }
@@ -386,6 +377,92 @@ public static partial class TaskService
         return Outcome.Ok($"Closed {workshop.Id}: removed {workshop.Path} and the branch {workshop.Branch}. {archive.Message}",
             new { id = workshop.Id, branch = workshop.Branch, archive = archive.Data });
     }
+
+    /// <summary>failure-advice: why a close could not delete the worktree folder, and that a re-run finishes the job.</summary>
+    internal static string RerunAdvice(string mainRoot, string id) =>
+        "A process may be using the folder: a shell standing in it, or a program started in it or holding one of its files open. " +
+        $"Leave the folder (or close that program), then from {mainRoot} run sforge close {id} again; it finishes the close.";
+
+    /// <summary>
+    /// Finishes a close that archived the task but could not remove its worktree folder (rerun-record, rerun-order):
+    /// the safety check of a first close, then the leftover folder, the worktree admin entries, and the branch, without
+    /// writing the archive again. Null when <paramref name="id"/> has no archive of a closed task.
+    /// </summary>
+    private static Outcome? FinishPartialClose(string mainRoot, string id)
+    {
+        var config = SforgeConfig.Locate(mainRoot);
+        var archive = Path.Combine(TaskArchive.RootFor(config, mainRoot), id);
+        var reqPath = Path.Combine(archive, Workshop.ReqFileName);
+        var pagePath = Path.Combine(archive, TaskArchive.WorkspaceFile);
+        if (!TaskId.TryParse(id, out _) || !File.Exists(reqPath) || !File.Exists(pagePath)
+            || ReqFile.Load(pagePath).Get("status") is not ("merged" or "released" or "reported"))
+        {
+            return null;
+        }
+
+        var req = ReqFile.Load(reqPath);
+        var branch = req.Branch ?? string.Empty;
+        var folder = Path.Combine(mainRoot, config.WorktreeRoot.Replace('/', Path.DirectorySeparatorChar), id);
+        var git = new GitRunner(mainRoot);
+        var hasBranch = branch.Length > 0 && git.BranchExists(branch);
+        var hasFolder = Directory.Exists(folder);
+        if (!hasBranch && !hasFolder)
+        {
+            return Outcome.Ok($"{id} is already closed; its archive is {archive}.", new { id, archive });
+        }
+
+        if (hasBranch)
+        {
+            if (git.HasRemote(config.Remote))
+            {
+                git.TryRun("fetch", "--quiet", config.Remote);
+            }
+
+            var refused = req.Type == TaskType.Study.ToKey()
+                ? OwnCommitsRefusal(git, id, branch, req.At)
+                : UnmergedRefusal(git, config, id, branch);
+            if (refused is not null)
+            {
+                return refused;
+            }
+        }
+
+        if (hasFolder)
+        {
+            if (IsListedWorktree(git, folder))
+            {
+                return Outcome.Error($"{folder} is still a git worktree, so sforge does not delete it. Run sforge list to see the workshops.",
+                    new { id, worktree = folder });
+            }
+
+            try
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                return Outcome.Error($"Removing the leftover folder {folder} of {id} failed: {exception.Message}\n{RerunAdvice(mainRoot, id)}",
+                    new { id, branch, worktree = folder });
+            }
+        }
+
+        git.TryRun("worktree", "prune");
+        if (hasBranch)
+        {
+            // The safety check above passed, so a forced branch delete loses nothing.
+            git.Run("branch", "-D", branch);
+        }
+
+        var removed = string.Join(" and ", new[] { hasFolder ? folder : null, hasBranch ? $"the branch {branch}" : null }.OfType<string>());
+        return Outcome.Ok($"Finished closing {id}: removed {removed}. Kept the archive {archive}.",
+            new { id, branch, worktree = folder, archive });
+    }
+
+    /// <summary>Whether git lists <paramref name="folder"/> as one of the repository's worktrees.</summary>
+    private static bool IsListedWorktree(GitRunner git, string folder) =>
+        git.Run("worktree", "list", "--porcelain").Output.Split('\n')
+            .Select(l => l.TrimEnd('\r'))
+            .Any(l => l.StartsWith("worktree ", StringComparison.Ordinal) && RepoLocation.PathsEqual(l["worktree ".Length..], folder));
 
     private static Outcome? FindOne(string directory, string id, out string? mainRoot, out WorkshopInfo? workshop)
     {
@@ -420,25 +497,9 @@ public static partial class TaskService
     private static Outcome? StudyCloseRefusal(GitRunner git, WorkshopInfo workshop)
     {
         var task = new Workshop(workshop.Path);
-        var at = ReqFile.Load(task.ReqPath).At;
-        if (string.IsNullOrWhiteSpace(at))
+        if (OwnCommitsRefusal(git, workshop.Id, workshop.Branch, ReqFile.Load(task.ReqPath).At) is { } refused)
         {
-            return Outcome.Error($"The req file of the study {workshop.Id} has no `at:` (its start commit), so its own commits cannot be found.");
-        }
-
-        var log = git.TryRun("log", "--format=%h %s", $"{at}..{workshop.Branch}");
-        if (!log.Success)
-        {
-            return Outcome.Error($"Listing the commits of {workshop.Branch} since {at} failed: {log.StdErr.Trim()}");
-        }
-
-        var own = log.Output.Length == 0 ? [] : log.Output.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
-        if (own.Count > 0)
-        {
-            return Outcome.Error(
-                $"{workshop.Branch} has {own.Count} commit(s) of its own beyond its start commit {at}:\n  " + string.Join("\n  ", own) +
-                "\nA study keeps no commits of its own: move them to a task branch (or drop them), then close again.",
-                new { id = workshop.Id, ownCommits = own });
+            return refused;
         }
 
         return ReportCheck.HasCloseSummary(task)
@@ -446,6 +507,40 @@ public static partial class TaskService
             : Outcome.Error(
                 $"{ReportCheck.RelativePath} of {workshop.Id} needs a data-close-summary section with text before the study closes.",
                 new { id = workshop.Id });
+    }
+
+    /// <summary>Why a study's <paramref name="branch"/> may not be deleted, or null: it has commits beyond its start commit <paramref name="at"/>.</summary>
+    private static Outcome? OwnCommitsRefusal(GitRunner git, string id, string branch, string? at)
+    {
+        if (string.IsNullOrWhiteSpace(at))
+        {
+            return Outcome.Error($"The req file of the study {id} has no `at:` (its start commit), so its own commits cannot be found.");
+        }
+
+        var log = git.TryRun("log", "--format=%h %s", $"{at}..{branch}");
+        if (!log.Success)
+        {
+            return Outcome.Error($"Listing the commits of {branch} since {at} failed: {log.StdErr.Trim()}");
+        }
+
+        var own = log.Output.Length == 0 ? [] : log.Output.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
+        return own.Count == 0
+            ? null
+            : Outcome.Error(
+                $"{branch} has {own.Count} commit(s) of its own beyond its start commit {at}:\n  " + string.Join("\n  ", own) +
+                "\nA study keeps no commits of its own: move them to a task branch (or drop them), then close again.",
+                new { id, ownCommits = own });
+    }
+
+    /// <summary>Why a task's <paramref name="branch"/> may not be deleted, or null: it has commits that are not in the base branch.</summary>
+    private static Outcome? UnmergedRefusal(GitRunner git, SforgeConfig config, string id, string branch)
+    {
+        var lost = UnmergedCommits(git, config, branch);
+        return lost.Count == 0
+            ? null
+            : Outcome.Error(
+                $"{branch} has {lost.Count} commit(s) that are not in '{config.BaseBranch}'. Close a task only after its PR is merged.",
+                new { id, unmergedCommits = lost });
     }
 
     /// <summary>Commits on <paramref name="branch"/> that no base branch ref (local or remote) contains.</summary>

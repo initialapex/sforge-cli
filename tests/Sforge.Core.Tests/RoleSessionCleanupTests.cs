@@ -107,8 +107,8 @@ public sealed class RoleSessionCleanupTests : IDisposable
 
         Assert.Equal(ExitCodes.Error, outcome.ExitCode);
         Assert.Contains("Archived " + Id, outcome.Message);
-        Assert.Contains("git worktree prune", outcome.Message);
-        Assert.Contains("git branch -D " + Branch, outcome.Message);
+        Assert.Contains("sforge close " + Id, outcome.Message);
+        Assert.DoesNotContain("git branch -D", outcome.Message);
         Assert.True(_repo.Git.BranchExists(Branch));
         Assert.True(File.Exists(Path.Combine(_repo.Root, ".sforge", "archive", Id, "workspace.md")));
     }
