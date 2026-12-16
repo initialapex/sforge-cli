@@ -321,26 +321,38 @@ public static partial class TaskService
             git.TryRun("fetch", "--quiet", config.Remote);
         }
 
-        var lost = UnmergedCommits(git, config, workshop!.Branch);
-        if (lost.Count > 0)
+        var study = workshop!.Type == TaskType.Study.ToKey();
+        if (study)
         {
-            return Outcome.Error(
-                $"{workshop.Branch} has {lost.Count} commit(s) that are not in '{config.BaseBranch}'. Close a task only after its PR is merged.",
-                new { id = workshop.Id, unmergedCommits = lost });
+            if (StudyCloseRefusal(git, workshop) is { } refused)
+            {
+                return refused;
+            }
+        }
+        else
+        {
+            var lost = UnmergedCommits(git, config, workshop.Branch);
+            if (lost.Count > 0)
+            {
+                return Outcome.Error(
+                    $"{workshop.Branch} has {lost.Count} commit(s) that are not in '{config.BaseBranch}'. Close a task only after its PR is merged.",
+                    new { id = workshop.Id, unmergedCommits = lost });
+            }
         }
 
         // archive-first: nothing is deleted until the archive is written. A release or hotfix workshop that release
-        // finish kept (it ran inside it) is closed here and archived as released.
+        // finish kept (it ran inside it) is closed here and archived as released; a study ends in its report.
         var released = workshop.Branch.StartsWith("release/", StringComparison.Ordinal) || workshop.Branch.StartsWith("hotfix/", StringComparison.Ordinal);
-        var lookup = pullRequest ?? (config.Platform == "github" ? Release.GitHubPullRequests.MergedUrl : null);
-        var archive = TaskArchive.Write(mainRoot!, config, workshop, released ? ArchiveStatus.Released : ArchiveStatus.Merged, null,
+        var status = study ? ArchiveStatus.Reported : released ? ArchiveStatus.Released : ArchiveStatus.Merged;
+        var lookup = study ? null : pullRequest ?? (config.Platform == "github" ? Release.GitHubPullRequests.MergedUrl : null);
+        var archive = TaskArchive.Write(mainRoot!, config, workshop, status, null,
             TaskArchive.PullRequestOf(lookup, mainRoot!, workshop.Branch), DateTimeOffset.Now);
         if (archive.ExitCode != ExitCodes.Ok)
         {
             return archive;
         }
 
-        // The merge is verified above, so a forced branch delete loses nothing.
+        // The merge (or, for a study, the absence of own commits) is verified above, so a forced branch delete loses nothing.
         if (RemoveWorkshop(git, mainRoot!, workshop, claude, archive.Message) is { } failed)
         {
             return failed;
@@ -374,6 +386,41 @@ public static partial class TaskService
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Why a study may not close yet, or null (study-close): it keeps no commits beyond its start commit <c>at</c>,
+    /// which is never merged into base when it is a PR head, and its report needs a close summary.
+    /// </summary>
+    private static Outcome? StudyCloseRefusal(GitRunner git, WorkshopInfo workshop)
+    {
+        var task = new Workshop(workshop.Path);
+        var at = ReqFile.Load(task.ReqPath).At;
+        if (string.IsNullOrWhiteSpace(at))
+        {
+            return Outcome.Error($"The req file of the study {workshop.Id} has no `at:` (its start commit), so its own commits cannot be found.");
+        }
+
+        var log = git.TryRun("log", "--format=%h %s", $"{at}..{workshop.Branch}");
+        if (!log.Success)
+        {
+            return Outcome.Error($"Listing the commits of {workshop.Branch} since {at} failed: {log.StdErr.Trim()}");
+        }
+
+        var own = log.Output.Length == 0 ? [] : log.Output.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
+        if (own.Count > 0)
+        {
+            return Outcome.Error(
+                $"{workshop.Branch} has {own.Count} commit(s) of its own beyond its start commit {at}:\n  " + string.Join("\n  ", own) +
+                "\nA study keeps no commits of its own: move them to a task branch (or drop them), then close again.",
+                new { id = workshop.Id, ownCommits = own });
+        }
+
+        return ReportCheck.HasCloseSummary(task)
+            ? null
+            : Outcome.Error(
+                $"{ReportCheck.RelativePath} of {workshop.Id} needs a data-close-summary section with text before the study closes.",
+                new { id = workshop.Id });
     }
 
     /// <summary>Commits on <paramref name="branch"/> that no base branch ref (local or remote) contains.</summary>

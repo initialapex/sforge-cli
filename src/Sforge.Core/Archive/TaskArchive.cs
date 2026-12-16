@@ -83,6 +83,13 @@ public static partial class TaskArchive
             var req = File.Exists(task.ReqPath) ? File.ReadAllText(task.ReqPath) : string.Empty;
             File.WriteAllText(Path.Combine(folder, Workshop.ReqFileName), req);
 
+            // report-archive: a study's report is its result and is never committed.
+            var report = ReportCheck.PathOf(task);
+            if (File.Exists(report))
+            {
+                File.Copy(report, Path.Combine(folder, ReportCheck.FileName), overwrite: true);
+            }
+
             var repo = Path.GetFileName(mainRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
             var reqFile = ParseReq(req);
             var threads = LoadThreads(task);
