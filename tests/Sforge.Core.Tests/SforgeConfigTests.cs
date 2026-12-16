@@ -35,4 +35,15 @@ public class SforgeConfigTests
         Assert.NotNull(error);
         Assert.Contains("preReleases", error.Message, StringComparison.Ordinal);
     }
+
+    [Fact]
+    [Trait("AC", "config.duplicate-key-file")]
+    public void Parse_ADuplicateKey_NamesTheFileAndTheKey()
+    {
+        var error = Record.Exception(() => SforgeConfig.Parse(DuplicatePreReleases));
+
+        Assert.NotNull(error);
+        Assert.Contains(".sforge.json", error.Message, StringComparison.Ordinal);
+        Assert.Contains("preReleases", error.Message, StringComparison.Ordinal);
+    }
 }
