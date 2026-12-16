@@ -379,7 +379,7 @@ public static partial class TaskService
     }
 
     /// <summary>failure-advice: why a close could not delete the worktree folder, and that a re-run finishes the job.</summary>
-    private static string RerunAdvice(string mainRoot, string id) =>
+    internal static string RerunAdvice(string mainRoot, string id) =>
         "A process may be using the folder: a shell standing in it, or a program started in it or holding one of its files open. " +
         $"Leave the folder (or close that program), then from {mainRoot} run sforge close {id} again; it finishes the close.";
 

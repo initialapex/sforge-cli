@@ -316,8 +316,11 @@ public static partial class ReleaseService
         var removed = git.TryRun("worktree", "remove", "--force", workshop.WorktreePath);
         if (!removed.Success)
         {
-            return Outcome.Ok($"{done}\nRemoving the workshop failed ({removed.StdErr.Trim()}). Close what uses the folder, delete it, then from {root} run:\n" +
-                $"  git worktree prune\n  git branch -D {branch}",
+            // release-finish-advice: with the archive written, a re-run of close finishes the clean-up with its safety check.
+            var advice = info is not null && id is not null
+                ? TaskService.RerunAdvice(root, id)
+                : $"Close what uses the folder, delete it, then from {root} run:\n  git worktree prune\n  git branch -D {branch}";
+            return Outcome.Ok($"{done}\nRemoving the workshop failed ({removed.StdErr.Trim()}). {advice}",
                 new { tag, steps });
         }
 
