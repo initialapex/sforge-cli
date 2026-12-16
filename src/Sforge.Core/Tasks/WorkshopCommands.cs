@@ -139,8 +139,70 @@ public static class WorkshopCommands
     }
 
     /// <summary>Adds a step of the agent's own under a study's work step (progress-add, after-ids).</summary>
-    public static Outcome AddProgress(string directory, string text, string? after) =>
-        throw new NotImplementedException();
+    public static Outcome AddProgress(string directory, string text, string? after)
+    {
+        var workshop = Find(directory);
+        if (workshop is null)
+        {
+            return NotInWorkshop(directory);
+        }
+
+        var stepText = text.Replace("\r\n", " ").Replace('\n', ' ').Trim();
+        if (stepText.Length == 0)
+        {
+            return Outcome.Error("progress add needs the step's text: sforge progress add \"<text>\" [--after <step id>].");
+        }
+
+        var content = File.ReadAllText(workshop.ReqPath);
+        var req = ReqFile.Parse(content);
+        if (req.Type != TaskType.Study.ToKey())
+        {
+            return Outcome.Error($"progress add is only for a study; a {req.Type} keeps its playbook's steps (mark one n/a instead).");
+        }
+
+        var steps = ProgressList.Parse(ReqDocument.Section(req.Body, "Progress")?.Text ?? string.Empty);
+        var (work, error) = ProgressList.PhaseStep(steps, Phases.Work);
+        if (work is null)
+        {
+            return Outcome.Error(error!);
+        }
+
+        var workIndex = steps.IndexOf(work);
+        var (start, end) = ProgressList.SubSteps(steps, workIndex);
+        var subSteps = steps[start..end];
+
+        // after-ids: the next free number under the work step; existing ids never change.
+        var prefix = work.Id + ".";
+        var number = 1 + subSteps
+            .Select(s => s.Id.StartsWith(prefix, StringComparison.Ordinal) && int.TryParse(s.Id[prefix.Length..], out var n) ? n : 0)
+            .DefaultIfEmpty(0).Max();
+        var id = prefix + number.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        int insertAt;
+        if (after is null)
+        {
+            insertAt = end;
+        }
+        else if (after == work.Id)
+        {
+            insertAt = start;
+        }
+        else
+        {
+            var anchor = steps.FindIndex(start, end - start, s => s.Id == after);
+            if (anchor < 0)
+            {
+                return Outcome.Error($"--after {after}: not the work step {work.Id} or one of its sub-steps.");
+            }
+
+            insertAt = ProgressList.SubSteps(steps, anchor).End;
+        }
+
+        var placedAfter = steps[insertAt - 1].Id;
+        steps.Insert(insertAt, new ProgressStep(id, 1, StepStatus.Todo, stepText, null));
+        File.WriteAllText(workshop.ReqPath, ReqDocument.ReplaceSection(content, "Progress", ProgressList.Render(steps)));
+        return Outcome.Ok($"Added {id} after {placedAfter}: {stepText}", new { id, after = placedAfter });
+    }
 
     /// <summary><c>sforge check report</c>: the study's report may go to the developer (check, report-check-scope).</summary>
     public static Outcome CheckReport(string directory) =>
