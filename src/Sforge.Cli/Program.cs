@@ -626,6 +626,8 @@ public static class Program
                                                            Plan the version, start the release branch, tag a pre-release, package, finish
                                                            (package makes the zips with their SHA256; finish merges into main, tags,
                                                            merges back into develop, and pushes)
+                                                           "preReleases": false in .sforge.json refuses alpha, beta, rc,
+                                                           and pre-release versions
           version check [--scripts <folder>] [--package-scripts <folder>]
                                                            Toolchains, version source, copied generator and package scripts
           guard --command "<command>" [--cwd <folder>]     Check whether a command needs confirmation
