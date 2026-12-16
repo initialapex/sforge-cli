@@ -95,6 +95,9 @@ public sealed class SforgeConfig
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         ReadCommentHandling = JsonCommentHandling.Skip,
         AllowTrailingCommas = true,
+
+        // With duplicates allowed the last key wins silently, so a second "preReleases" hid the first (710541d).
+        AllowDuplicateProperties = false,
     };
 
     public static string PathFor(string repoRoot) => Path.Combine(repoRoot, FileName);
@@ -170,8 +173,22 @@ public sealed class SforgeConfig
     /// <summary>Reads the settings from the text of a <c>.sforge.json</c>.</summary>
     public static SforgeConfig Parse(string text)
     {
-        var config = JsonSerializer.Deserialize<SforgeConfig>(text, JsonOptions)
-            ?? throw new InvalidDataException($"{FileName} is empty.");
+        SforgeConfig? config;
+        try
+        {
+            config = JsonSerializer.Deserialize<SforgeConfig>(text, JsonOptions);
+        }
+        catch (JsonException e)
+        {
+            // The serializer names the key and the C# type, not the file; the CLI prints only this message.
+            throw new JsonException($"{FileName}: {e.Message}", e.Path, e.LineNumber, e.BytePositionInLine, e);
+        }
+
+        if (config is null)
+        {
+            throw new InvalidDataException($"{FileName} is empty.");
+        }
+
         if (config.Version > CurrentVersion)
         {
             throw new InvalidDataException(
