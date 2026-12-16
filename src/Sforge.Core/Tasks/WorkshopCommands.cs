@@ -23,11 +23,6 @@ public static class WorkshopCommands
 
     public static Outcome SetPhase(string directory, string phase)
     {
-        if (!Phases.All.Contains(phase))
-        {
-            return Outcome.Error($"Unknown phase '{phase}'. Use one of: {string.Join(", ", Phases.All)}.");
-        }
-
         var workshop = Find(directory);
         if (workshop is null)
         {
@@ -35,7 +30,21 @@ public static class WorkshopCommands
         }
 
         var text = File.ReadAllText(workshop.ReqPath);
-        var previous = ReqFile.Parse(text).Phase;
+        var req = ReqFile.Parse(text);
+        var phases = Phases.For(req.Type);
+        if (!phases.Contains(phase))
+        {
+            return Outcome.Error($"Unknown phase '{phase}' for a {req.Type}. Use one of: {string.Join(", ", phases)}.");
+        }
+
+        // report-gate: a study reaches its report only through a passing check report, on every path.
+        if (phase == Phases.Report && req.Type == TaskType.Study.ToKey()
+            && ReportCheck.Run(workshop, req) is { Count: > 0 } problems)
+        {
+            return Outcome.Error("Phase report needs a passing sforge check report:\n- " + string.Join("\n- ", problems), new { problems });
+        }
+
+        var previous = req.Phase;
         File.WriteAllText(workshop.ReqPath, ReqDocument.SetFrontmatter(text, "phase", phase));
         return Outcome.Ok($"Phase: {previous} -> {phase}.", new { previous, phase });
     }
@@ -134,6 +143,93 @@ public static class WorkshopCommands
         var next = steps.FirstOrDefault(s => s.Status is StepStatus.Todo or StepStatus.Doing);
         return Outcome.Ok($"{id}: {status}." + (next is null ? " All steps are closed." : $" Next: {next.Id} {next.Text}"),
             new { id, status, next = next?.Id });
+    }
+
+    /// <summary>Adds a step of the agent's own under a study's work step (progress-add, after-ids).</summary>
+    public static Outcome AddProgress(string directory, string text, string? after)
+    {
+        var workshop = Find(directory);
+        if (workshop is null)
+        {
+            return NotInWorkshop(directory);
+        }
+
+        var stepText = text.Replace("\r\n", " ").Replace('\n', ' ').Trim();
+        if (stepText.Length == 0)
+        {
+            return Outcome.Error("progress add needs the step's text: sforge progress add \"<text>\" [--after <step id>].");
+        }
+
+        var content = File.ReadAllText(workshop.ReqPath);
+        var req = ReqFile.Parse(content);
+        if (req.Type != TaskType.Study.ToKey())
+        {
+            return Outcome.Error($"progress add is only for a study; a {req.Type} keeps its playbook's steps (mark one n/a instead).");
+        }
+
+        var steps = ProgressList.Parse(ReqDocument.Section(req.Body, "Progress")?.Text ?? string.Empty);
+        var (work, error) = ProgressList.PhaseStep(steps, Phases.Work);
+        if (work is null)
+        {
+            return Outcome.Error(error!);
+        }
+
+        var workIndex = steps.IndexOf(work);
+        var (start, end) = ProgressList.SubSteps(steps, workIndex);
+        var subSteps = steps[start..end];
+
+        // after-ids: the next free number under the work step; existing ids never change.
+        var prefix = work.Id + ".";
+        var number = 1 + subSteps
+            .Select(s => s.Id.StartsWith(prefix, StringComparison.Ordinal) && int.TryParse(s.Id[prefix.Length..], out var n) ? n : 0)
+            .DefaultIfEmpty(0).Max();
+        var id = prefix + number.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        int insertAt;
+        if (after is null)
+        {
+            insertAt = end;
+        }
+        else if (after == work.Id)
+        {
+            insertAt = start;
+        }
+        else
+        {
+            var anchor = steps.FindIndex(start, end - start, s => s.Id == after);
+            if (anchor < 0)
+            {
+                return Outcome.Error($"--after {after}: not the work step {work.Id} or one of its sub-steps.");
+            }
+
+            insertAt = ProgressList.SubSteps(steps, anchor).End;
+        }
+
+        var placedAfter = steps[insertAt - 1].Id;
+        steps.Insert(insertAt, new ProgressStep(id, 1, StepStatus.Todo, stepText, null));
+        File.WriteAllText(workshop.ReqPath, ReqDocument.ReplaceSection(content, "Progress", ProgressList.Render(steps)));
+        return Outcome.Ok($"Added {id} after {placedAfter}: {stepText}", new { id, after = placedAfter });
+    }
+
+    /// <summary><c>sforge check report</c>: the study's report may go to the developer (check, report-check-scope).</summary>
+    public static Outcome CheckReport(string directory)
+    {
+        var workshop = Find(directory);
+        if (workshop is null)
+        {
+            return NotInWorkshop(directory);
+        }
+
+        var req = ReqFile.Load(workshop.ReqPath);
+        if (req.Type != TaskType.Study.ToKey())
+        {
+            return Outcome.Error($"check report is for a study; a {req.Type} checks its PR with sforge check pr.");
+        }
+
+        var problems = ReportCheck.Run(workshop, req);
+        return problems.Count == 0
+            ? Outcome.Ok("The report passes the check.", new { problems })
+            : Outcome.Error("The report does not pass the check:\n- " + string.Join("\n- ", problems), new { problems });
     }
 
     public static Outcome ShowProgress(string directory)

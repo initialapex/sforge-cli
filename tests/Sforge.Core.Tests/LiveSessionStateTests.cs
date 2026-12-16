@@ -248,7 +248,7 @@ public sealed class LiveSessionStateTests : IDisposable
         var workshop = Workshop(List());
 
         Assert.Equal(
-            ["id", "title", "type", "phase", "branch", "path", "state", "stateUpdatedAt", "sessions"],
+            ["id", "title", "type", "phase", "branch", "path", "state", "stateUpdatedAt", "sessions", "progress"],
             workshop.Select(f => f.Key));
         Assert.Equal("idle", StateOf(workshop));
         Assert.Equal(T0, workshop["stateUpdatedAt"]!.GetValue<DateTimeOffset>());

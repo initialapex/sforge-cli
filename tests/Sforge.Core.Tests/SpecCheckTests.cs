@@ -104,4 +104,31 @@ public class SpecCheckTests
         Assert.Equal("target", req.Phase);
         Assert.Contains("Keep this goal.", req.Body);
     }
+
+    private const string StudyBody =
+        """
+
+        ## Goal
+
+        Review the branch feat/parser and say what is risky.
+
+        ## Decisions
+
+        ## Open
+
+        ## Progress
+
+        """;
+
+    private static ReqFile Typed(string type, string body) =>
+        ReqFile.Parse($"---\nid: 20261216-x\ntype: {type}\nphase: plan\n---\n" + body);
+
+    [Fact]
+    [Trait("AC", "study-type.spec-gate")]
+    public void AStudy_PassesWithoutAcceptance() => Assert.Empty(SpecCheck.Run(Typed("study", StudyBody)));
+
+    [Fact]
+    [Trait("AC", "study-type.spec-gate")]
+    public void AFeat_StillNeedsAcceptance() =>
+        Assert.Contains(SpecCheck.Run(Typed("feat", StudyBody)), p => p.Contains("Acceptance has no case", StringComparison.Ordinal));
 }

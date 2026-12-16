@@ -137,4 +137,17 @@ public sealed class CliHelpTests : IDisposable
         Assert.Contains("preReleases", whole.Out, StringComparison.Ordinal);
         Assert.Contains("preReleases", release.Out, StringComparison.Ordinal);
     }
+
+    [Fact]
+    [Trait("AC", "cli.study-usage")]
+    public void Help_NamesTheStudyCommands()
+    {
+        var (code, output, error) = Run(_folder, "--help");
+
+        Assert.True(code == 0, error);
+        Assert.Contains("[--at <ref>]", output);
+        Assert.Contains("add \"<text>\" [--after <", output);
+        Assert.Contains("check report", output);
+        Assert.Contains("Types: feat, fix, refactor, perf, docs, hotfix, chore, study.", output);
+    }
 }

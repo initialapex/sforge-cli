@@ -31,7 +31,38 @@ public static partial class ProgressList
     [GeneratedRegex(@"^(\s*)- \[(.)\] (\S+) (.*?)(?: — (.*))?$")]
     private static partial Regex StepLine();
 
+    [GeneratedRegex(@"[Pp]hase `([a-z-]+)`")]
+    private static partial Regex PhaseName();
+
     private const string NoteSeparator = " — ";
+
+    /// <summary>
+    /// The one top-level step that names phase <paramref name="phase"/> (work-step-marker), such as
+    /// "Phase `work`: ..."; null with an error when Progress has none or more than one.
+    /// </summary>
+    public static (ProgressStep? Step, string? Error) PhaseStep(IReadOnlyList<ProgressStep> steps, string phase)
+    {
+        var named = steps.Where(s => s.Depth == 0 && NamesPhase(s.Text, phase)).ToList();
+        return named.Count == 1
+            ? (named[0], null)
+            : (null, $"Progress needs exactly one top-level step that names phase `{phase}` (found {named.Count}).");
+    }
+
+    /// <summary>True when <paramref name="text"/> names phase <paramref name="phase"/>, as in "Phase `work`".</summary>
+    public static bool NamesPhase(string text, string phase) =>
+        PhaseName().Matches(text).Any(m => m.Groups[1].Value == phase);
+
+    /// <summary>The sub-steps of the step at <paramref name="index"/>: the deeper steps right after it, as [Start, End).</summary>
+    public static (int Start, int End) SubSteps(IReadOnlyList<ProgressStep> steps, int index)
+    {
+        var end = index + 1;
+        while (end < steps.Count && steps[end].Depth > steps[index].Depth)
+        {
+            end++;
+        }
+
+        return (index + 1, end);
+    }
 
     /// <summary>Builds the step list from a playbook file and the phase files next to it.</summary>
     public static List<ProgressStep> FromPlaybook(string playbookPath)

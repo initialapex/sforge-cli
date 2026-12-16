@@ -64,7 +64,7 @@ public class ListSessionsTests
         var workshop = ListedWorkshop(w);
 
         Assert.Equal(
-            ["id", "title", "type", "phase", "branch", "path", "state", "stateUpdatedAt", "sessions"],
+            ["id", "title", "type", "phase", "branch", "path", "state", "stateUpdatedAt", "sessions", "progress"],
             workshop.Select(f => f.Key));
         Assert.Equal("waiting", workshop["state"]!.GetValue<string>());
         Assert.Equal(T5, workshop["stateUpdatedAt"]!.GetValue<DateTimeOffset>());

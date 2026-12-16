@@ -45,7 +45,8 @@ public static partial class SpecCheck
         }
 
         var cases = ReqDocument.Section(req.Body, "Acceptance")?.Entries ?? [];
-        if (cases.Count == 0)
+        // check: a study verifies no change, so it needs no acceptance case.
+        if (cases.Count == 0 && req.Type != TaskType.Study.ToKey())
         {
             problems.Add("Acceptance has no case: write at least one case '### <feature>.<case>'.");
         }

@@ -14,7 +14,8 @@ public sealed record StartOptions(
     string? Title,
     string? HotfixVersion,
     DateTimeOffset Now,
-    string? PluginRoot = null);
+    string? PluginRoot = null,
+    string? At = null);
 
 /// <summary>One workshop as reported by <c>sforge list</c>.</summary>
 public sealed record WorkshopInfo(
@@ -26,7 +27,14 @@ public sealed record WorkshopInfo(
     string Path,
     string State,
     DateTimeOffset? StateUpdatedAt,
-    IReadOnlyList<WorkshopSession> Sessions);
+    IReadOnlyList<WorkshopSession> Sessions,
+    WorkshopProgress? Progress = null);
+
+/// <summary>Progress counts of a workshop for the app's list row: closed counts done and n/a steps.</summary>
+public sealed record WorkshopProgress(int Closed, int Total, StepCount? Work);
+
+/// <summary>Closed and total sub-steps of a study's work step.</summary>
+public sealed record StepCount(int Closed, int Total);
 
 /// <summary>One Claude Code session of a workshop as reported by <c>sforge list --json</c>; <c>Id</c> is its claude session id.</summary>
 public sealed record WorkshopSession(string Id, string Role, string State, DateTimeOffset UpdatedAt);
@@ -53,6 +61,12 @@ public static partial class TaskService
         if (type == TaskType.Hotfix && (options.HotfixVersion is null || !VersionPattern().IsMatch(options.HotfixVersion)))
         {
             return Outcome.Error("A hotfix needs --version X.Y.Z, the version that the hotfix releases.");
+        }
+
+        // study-only: the other types are merged into base, so they always start from it.
+        if (options.At is not null && type != TaskType.Study)
+        {
+            return Outcome.Error($"--at is only for a study (--type study); a {type.ToKey()} starts from the base branch.");
         }
 
         var location = RepoLocation.Find(options.Directory);
@@ -96,7 +110,18 @@ public static partial class TaskService
             return Outcome.Error(baseError!);
         }
 
-        git.Run("worktree", "add", "--no-track", "-b", branch, worktreePath, baseRef);
+        // review-ref: a study records the commit it starts at, and its worktree starts at that commit.
+        string? at = null;
+        if (type == TaskType.Study)
+        {
+            at = ResolveCommit(git, config, options.At ?? baseRef);
+            if (at is null)
+            {
+                return Outcome.Error($"'{options.At ?? baseRef}' is neither a local nor a '{config.Remote}' branch, tag, or commit.");
+            }
+        }
+
+        git.Run("worktree", "add", "--no-track", "-b", branch, worktreePath, at ?? baseRef);
 
         var workshop = new Workshop(worktreePath);
         Directory.CreateDirectory(workshop.LocalFolder);
@@ -104,16 +129,35 @@ public static partial class TaskService
         // The folder ignores itself, so it stays out of git even before .gitignore is committed (T3-b).
         File.WriteAllText(Path.Combine(workshop.LocalFolder, ".gitignore"), "*\n");
         var title = string.IsNullOrWhiteSpace(options.Title) ? options.Name : options.Title.Trim();
-        File.WriteAllText(workshop.ReqPath, ReqFile.CreateSkeleton(id, type, title, branch, baseRef, options.Now));
+        File.WriteAllText(workshop.ReqPath, ReqFile.CreateSkeleton(id, type, title, branch, baseRef, options.Now, at));
 
         // The playbook goes into Progress verbatim (T3-e); without the plugin folder, the skill runs progress init later.
         var progress = options.PluginRoot is null ? null : WorkshopCommands.InitProgress(workshop, options.PluginRoot);
         var progressNote = progress is { ExitCode: ExitCodes.Ok } ? $" {progress.Message}" : " Progress is empty: run sforge progress init.";
 
         return Outcome.Ok(
-            $"Started {id.Value}: branch {branch} from {baseRef}, worktree {worktreePath}.{progressNote}",
+            $"Started {id.Value}: branch {branch} {StartPoint(options.At, baseRef, at)}, worktree {worktreePath}.{progressNote}",
             new { id = id.Value, type = type.ToKey(), branch, baseRef, worktree = worktreePath, req = workshop.ReqPath,
-                  progress = progress?.ExitCode == ExitCodes.Ok });
+                  progress = progress?.ExitCode == ExitCodes.Ok, at });
+    }
+
+    /// <summary>Where a workshop starts, for the start message: the base, or the ref and commit a study starts at.</summary>
+    private static string StartPoint(string? atRef, string baseRef, string? at) =>
+        at is null ? $"from {baseRef}" : $"at {atRef ?? baseRef} ({at[..Math.Min(12, at.Length)]})";
+
+    /// <summary>The full sha of the commit <paramref name="reference"/> names, locally or on the remote; null when none.</summary>
+    private static string? ResolveCommit(GitRunner git, SforgeConfig config, string reference)
+    {
+        foreach (var candidate in new[] { reference, $"{config.Remote}/{reference}" })
+        {
+            var result = git.TryRun("rev-parse", "--verify", "--quiet", candidate + "^{commit}");
+            if (result.Success && result.Output.Trim().Length > 0)
+            {
+                return result.Output.Trim();
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -180,7 +224,8 @@ public static partial class TaskService
                         SessionStates.Aggregate(sessions),
                         sessions.Count == 0 ? null : sessions.Max(s => s.UpdatedAt),
                         sessions.OrderByDescending(s => s.UpdatedAt).ThenBy(s => s.SessionId, StringComparer.Ordinal)
-                            .Select(s => new WorkshopSession(s.SessionId, s.Role, s.State, s.UpdatedAt)).ToList()));
+                            .Select(s => new WorkshopSession(s.SessionId, s.Role, s.State, s.UpdatedAt)).ToList(),
+                        ProgressOf(req)));
                 }
 
                 path = null;
@@ -188,6 +233,26 @@ public static partial class TaskService
         }
 
         return result.OrderBy(w => w.Id, StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>
+    /// The Progress counts of a req file (list-json): closed (done and n/a) and total steps, and the work step's
+    /// sub-steps when exactly one top-level step names phase `work`.
+    /// </summary>
+    private static WorkshopProgress ProgressOf(ReqFile req)
+    {
+        var steps = ProgressList.Parse(ReqDocument.Section(req.Body, "Progress")?.Text ?? string.Empty);
+        StepCount? work = null;
+        if (ProgressList.PhaseStep(steps, Phases.Work).Step is { } step)
+        {
+            var (start, end) = ProgressList.SubSteps(steps, steps.IndexOf(step));
+            work = new StepCount(Closed(steps[start..end]), end - start);
+        }
+
+        return new WorkshopProgress(Closed(steps), steps.Count, work);
+
+        static int Closed(IEnumerable<ProgressStep> steps) =>
+            steps.Count(s => s.Status is StepStatus.Done or StepStatus.NotApplicable);
     }
 
     /// <summary>
@@ -281,26 +346,38 @@ public static partial class TaskService
             git.TryRun("fetch", "--quiet", config.Remote);
         }
 
-        var lost = UnmergedCommits(git, config, workshop!.Branch);
-        if (lost.Count > 0)
+        var study = workshop!.Type == TaskType.Study.ToKey();
+        if (study)
         {
-            return Outcome.Error(
-                $"{workshop.Branch} has {lost.Count} commit(s) that are not in '{config.BaseBranch}'. Close a task only after its PR is merged.",
-                new { id = workshop.Id, unmergedCommits = lost });
+            if (StudyCloseRefusal(git, workshop) is { } refused)
+            {
+                return refused;
+            }
+        }
+        else
+        {
+            var lost = UnmergedCommits(git, config, workshop.Branch);
+            if (lost.Count > 0)
+            {
+                return Outcome.Error(
+                    $"{workshop.Branch} has {lost.Count} commit(s) that are not in '{config.BaseBranch}'. Close a task only after its PR is merged.",
+                    new { id = workshop.Id, unmergedCommits = lost });
+            }
         }
 
         // archive-first: nothing is deleted until the archive is written. A release or hotfix workshop that release
-        // finish kept (it ran inside it) is closed here and archived as released.
+        // finish kept (it ran inside it) is closed here and archived as released; a study ends in its report.
         var released = workshop.Branch.StartsWith("release/", StringComparison.Ordinal) || workshop.Branch.StartsWith("hotfix/", StringComparison.Ordinal);
-        var lookup = pullRequest ?? (config.Platform == "github" ? Release.GitHubPullRequests.MergedUrl : null);
-        var archive = TaskArchive.Write(mainRoot!, config, workshop, released ? ArchiveStatus.Released : ArchiveStatus.Merged, null,
+        var status = study ? ArchiveStatus.Reported : released ? ArchiveStatus.Released : ArchiveStatus.Merged;
+        var lookup = study ? null : pullRequest ?? (config.Platform == "github" ? Release.GitHubPullRequests.MergedUrl : null);
+        var archive = TaskArchive.Write(mainRoot!, config, workshop, status, null,
             TaskArchive.PullRequestOf(lookup, mainRoot!, workshop.Branch), DateTimeOffset.Now);
         if (archive.ExitCode != ExitCodes.Ok)
         {
             return archive;
         }
 
-        // The merge is verified above, so a forced branch delete loses nothing.
+        // The merge (or, for a study, the absence of own commits) is verified above, so a forced branch delete loses nothing.
         if (RemoveWorkshop(git, mainRoot!, workshop, claude, archive.Message) is { } failed)
         {
             return failed;
@@ -334,6 +411,41 @@ public static partial class TaskService
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Why a study may not close yet, or null (study-close): it keeps no commits beyond its start commit <c>at</c>,
+    /// which is never merged into base when it is a PR head, and its report needs a close summary.
+    /// </summary>
+    private static Outcome? StudyCloseRefusal(GitRunner git, WorkshopInfo workshop)
+    {
+        var task = new Workshop(workshop.Path);
+        var at = ReqFile.Load(task.ReqPath).At;
+        if (string.IsNullOrWhiteSpace(at))
+        {
+            return Outcome.Error($"The req file of the study {workshop.Id} has no `at:` (its start commit), so its own commits cannot be found.");
+        }
+
+        var log = git.TryRun("log", "--format=%h %s", $"{at}..{workshop.Branch}");
+        if (!log.Success)
+        {
+            return Outcome.Error($"Listing the commits of {workshop.Branch} since {at} failed: {log.StdErr.Trim()}");
+        }
+
+        var own = log.Output.Length == 0 ? [] : log.Output.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
+        if (own.Count > 0)
+        {
+            return Outcome.Error(
+                $"{workshop.Branch} has {own.Count} commit(s) of its own beyond its start commit {at}:\n  " + string.Join("\n  ", own) +
+                "\nA study keeps no commits of its own: move them to a task branch (or drop them), then close again.",
+                new { id = workshop.Id, ownCommits = own });
+        }
+
+        return ReportCheck.HasCloseSummary(task)
+            ? null
+            : Outcome.Error(
+                $"{ReportCheck.RelativePath} of {workshop.Id} needs a data-close-summary section with text before the study closes.",
+                new { id = workshop.Id });
     }
 
     /// <summary>Commits on <paramref name="branch"/> that no base branch ref (local or remote) contains.</summary>
