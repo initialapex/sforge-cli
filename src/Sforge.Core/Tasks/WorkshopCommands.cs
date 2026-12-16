@@ -136,6 +136,14 @@ public static class WorkshopCommands
             new { id, status, next = next?.Id });
     }
 
+    /// <summary>Adds a step of the agent's own under a study's work step (progress-add, after-ids).</summary>
+    public static Outcome AddProgress(string directory, string text, string? after) =>
+        throw new NotImplementedException();
+
+    /// <summary><c>sforge check report</c>: the study's report may go to the developer (check, report-check-scope).</summary>
+    public static Outcome CheckReport(string directory) =>
+        throw new NotImplementedException();
+
     public static Outcome ShowProgress(string directory)
     {
         var workshop = Find(directory);

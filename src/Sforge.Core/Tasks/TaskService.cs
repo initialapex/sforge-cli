@@ -14,7 +14,8 @@ public sealed record StartOptions(
     string? Title,
     string? HotfixVersion,
     DateTimeOffset Now,
-    string? PluginRoot = null);
+    string? PluginRoot = null,
+    string? At = null);
 
 /// <summary>One workshop as reported by <c>sforge list</c>.</summary>
 public sealed record WorkshopInfo(
@@ -26,7 +27,14 @@ public sealed record WorkshopInfo(
     string Path,
     string State,
     DateTimeOffset? StateUpdatedAt,
-    IReadOnlyList<WorkshopSession> Sessions);
+    IReadOnlyList<WorkshopSession> Sessions,
+    WorkshopProgress? Progress = null);
+
+/// <summary>Progress counts of a workshop for the app's list row: closed counts done and n/a steps.</summary>
+public sealed record WorkshopProgress(int Closed, int Total, StepCount? Work);
+
+/// <summary>Closed and total sub-steps of a study's work step.</summary>
+public sealed record StepCount(int Closed, int Total);
 
 /// <summary>One Claude Code session of a workshop as reported by <c>sforge list --json</c>; <c>Id</c> is its claude session id.</summary>
 public sealed record WorkshopSession(string Id, string Role, string State, DateTimeOffset UpdatedAt);

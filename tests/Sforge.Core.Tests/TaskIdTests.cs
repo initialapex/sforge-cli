@@ -37,9 +37,9 @@ public class TaskIdTests
     }
 
     [Fact]
-    public void TaskTypes_AreTheSevenAgreedTypes()
+    public void TaskTypes_AreTheAgreedTypes()
     {
-        Assert.Equal("feat, fix, refactor, perf, docs, hotfix, chore", TaskTypes.Keys);
+        Assert.Equal("feat, fix, refactor, perf, docs, hotfix, chore, study", TaskTypes.Keys);
         Assert.True(TaskTypes.TryParse("FIX", out var type));
         Assert.Equal(TaskType.Fix, type);
         Assert.False(TaskTypes.TryParse("test", out _));

@@ -14,6 +14,7 @@ public enum ArchiveStatus
     Merged,
     Abandoned,
     Released,
+    Reported,
 }
 
 /// <summary>The merged pull request URL of <paramref name="branch"/>, or null when there is none or the lookup fails.</summary>

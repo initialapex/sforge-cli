@@ -1,6 +1,9 @@
 namespace Sforge.Core.Tasks;
 
-/// <summary>The seven task types of <c>/sforge:forge</c>, one playbook each (T3-g).</summary>
+/// <summary>
+/// The task types of <c>/sforge:forge</c>, one playbook each (T3-g). A study analyzes or reviews code and ends in a
+/// report instead of a merge.
+/// </summary>
 public enum TaskType
 {
     Feat,
@@ -10,6 +13,7 @@ public enum TaskType
     Docs,
     Hotfix,
     Chore,
+    Study,
 }
 
 public static class TaskTypes

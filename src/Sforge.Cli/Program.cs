@@ -93,7 +93,8 @@ public static class Program
                     parsed.Option("title"),
                     parsed.Option("version"),
                     DateTimeOffset.Now,
-                    WorkshopCommands.PluginRoot(parsed.Option("plugin")))), parsed, stdout, stderr);
+                    WorkshopCommands.PluginRoot(parsed.Option("plugin")),
+                    parsed.Option("at"))), parsed, stdout, stderr);
             case "progress":
                 return parsed.Positional.ElementAtOrDefault(1) switch
                 {
@@ -102,7 +103,9 @@ public static class Program
                     "set" when parsed.Positional.Count >= 4 => Write(
                         WorkshopCommands.SetProgress(cwd, parsed.Positional[2], parsed.Positional[3], parsed.Option("note")),
                         parsed, stdout, stderr),
-                    _ => UsageError(stderr, "Usage: sforge progress init | show | set <step id> <done|doing|todo|na> [--note \"...\"]"),
+                    "add" when parsed.Positional.Count >= 3 => Write(
+                        WorkshopCommands.AddProgress(cwd, parsed.Positional[2], parsed.Option("after")), parsed, stdout, stderr),
+                    _ => UsageError(stderr, ProgressUsage),
                 };
             case "list":
                 return Write(TaskService.List(cwd, new ClaudeSessions(
@@ -127,9 +130,10 @@ public static class Program
                 return parsed.Positional.ElementAtOrDefault(1) switch
                 {
                     "spec" => Write(WorkshopCommands.CheckSpec(cwd), parsed, stdout, stderr),
+                    "report" => Write(WorkshopCommands.CheckReport(cwd), parsed, stdout, stderr),
                     "pr" => Write(PrCommands.Check(cwd), parsed, stdout, stderr),
                     "automation-id" => Write(Sforge.Core.Checks.AutomationIdCheck.Run(cwd, parsed.Option("base"), parsed.Flag("all")), parsed, stdout, stderr),
-                    _ => UsageError(stderr, "Usage: sforge check spec | pr | automation-id [--base <ref>] [--all]"),
+                    _ => UsageError(stderr, "Usage: sforge check spec | report | pr | automation-id [--base <ref>] [--all]"),
                 };
             case "lint":
                 return parsed.Positional.ElementAtOrDefault(1) == "playbooks"
@@ -211,6 +215,9 @@ public static class Program
         ClaudeHooks.SetState(cwd, state, Participants.Process, DateTimeOffset.Now);
         return Write(Outcome.Ok($"State: {SessionStates.ToKey(state)}."), parsed, stdout, stderr);
     }
+
+    private const string ProgressUsage =
+        "Usage: sforge progress init | show | set <step id> <done|doing|todo|na> [--note \"...\"] | add \"<text>\" [--after <step id>]";
 
     private const string ThreadUsage =
         "Usage: sforge thread open --topic \"<topic>\" [--slug <name>] [--with <role,role>] [--yes]\n" +
