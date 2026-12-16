@@ -63,6 +63,12 @@ public static partial class TaskService
             return Outcome.Error("A hotfix needs --version X.Y.Z, the version that the hotfix releases.");
         }
 
+        // study-only: the other types are merged into base, so they always start from it.
+        if (options.At is not null && type != TaskType.Study)
+        {
+            return Outcome.Error($"--at is only for a study (--type study); a {type.ToKey()} starts from the base branch.");
+        }
+
         var location = RepoLocation.Find(options.Directory);
         if (location is null)
         {
@@ -104,7 +110,18 @@ public static partial class TaskService
             return Outcome.Error(baseError!);
         }
 
-        git.Run("worktree", "add", "--no-track", "-b", branch, worktreePath, baseRef);
+        // review-ref: a study records the commit it starts at, and its worktree starts at that commit.
+        string? at = null;
+        if (type == TaskType.Study)
+        {
+            at = ResolveCommit(git, config, options.At ?? baseRef);
+            if (at is null)
+            {
+                return Outcome.Error($"'{options.At ?? baseRef}' is neither a local nor a '{config.Remote}' branch, tag, or commit.");
+            }
+        }
+
+        git.Run("worktree", "add", "--no-track", "-b", branch, worktreePath, at ?? baseRef);
 
         var workshop = new Workshop(worktreePath);
         Directory.CreateDirectory(workshop.LocalFolder);
@@ -112,7 +129,7 @@ public static partial class TaskService
         // The folder ignores itself, so it stays out of git even before .gitignore is committed (T3-b).
         File.WriteAllText(Path.Combine(workshop.LocalFolder, ".gitignore"), "*\n");
         var title = string.IsNullOrWhiteSpace(options.Title) ? options.Name : options.Title.Trim();
-        File.WriteAllText(workshop.ReqPath, ReqFile.CreateSkeleton(id, type, title, branch, baseRef, options.Now));
+        File.WriteAllText(workshop.ReqPath, ReqFile.CreateSkeleton(id, type, title, branch, baseRef, options.Now, at));
 
         // The playbook goes into Progress verbatim (T3-e); without the plugin folder, the skill runs progress init later.
         var progress = options.PluginRoot is null ? null : WorkshopCommands.InitProgress(workshop, options.PluginRoot);
@@ -121,7 +138,22 @@ public static partial class TaskService
         return Outcome.Ok(
             $"Started {id.Value}: branch {branch} from {baseRef}, worktree {worktreePath}.{progressNote}",
             new { id = id.Value, type = type.ToKey(), branch, baseRef, worktree = worktreePath, req = workshop.ReqPath,
-                  progress = progress?.ExitCode == ExitCodes.Ok });
+                  progress = progress?.ExitCode == ExitCodes.Ok, at });
+    }
+
+    /// <summary>The full sha of the commit <paramref name="reference"/> names, locally or on the remote; null when none.</summary>
+    private static string? ResolveCommit(GitRunner git, SforgeConfig config, string reference)
+    {
+        foreach (var candidate in new[] { reference, $"{config.Remote}/{reference}" })
+        {
+            var result = git.TryRun("rev-parse", "--verify", "--quiet", candidate + "^{commit}");
+            if (result.Success && result.Output.Trim().Length > 0)
+            {
+                return result.Output.Trim();
+            }
+        }
+
+        return null;
     }
 
     /// <summary>

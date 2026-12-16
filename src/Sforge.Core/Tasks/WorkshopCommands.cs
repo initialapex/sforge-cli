@@ -23,11 +23,6 @@ public static class WorkshopCommands
 
     public static Outcome SetPhase(string directory, string phase)
     {
-        if (!Phases.All.Contains(phase))
-        {
-            return Outcome.Error($"Unknown phase '{phase}'. Use one of: {string.Join(", ", Phases.All)}.");
-        }
-
         var workshop = Find(directory);
         if (workshop is null)
         {
@@ -35,7 +30,14 @@ public static class WorkshopCommands
         }
 
         var text = File.ReadAllText(workshop.ReqPath);
-        var previous = ReqFile.Parse(text).Phase;
+        var req = ReqFile.Parse(text);
+        var phases = Phases.For(req.Type);
+        if (!phases.Contains(phase))
+        {
+            return Outcome.Error($"Unknown phase '{phase}' for a {req.Type}. Use one of: {string.Join(", ", phases)}.");
+        }
+
+        var previous = req.Phase;
         File.WriteAllText(workshop.ReqPath, ReqDocument.SetFrontmatter(text, "phase", phase));
         return Outcome.Ok($"Phase: {previous} -> {phase}.", new { previous, phase });
     }

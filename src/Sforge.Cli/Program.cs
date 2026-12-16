@@ -125,7 +125,8 @@ public static class Program
             case "phase":
                 return parsed.Positional.ElementAtOrDefault(1) == "set" && parsed.Positional.Count >= 3
                     ? Write(WorkshopCommands.SetPhase(cwd, parsed.Positional[2]), parsed, stdout, stderr)
-                    : UsageError(stderr, $"Usage: sforge phase set <{string.Join("|", Phases.All)}>");
+                    : UsageError(stderr,
+                        $"Usage: sforge phase set <{string.Join("|", Phases.All)}> (a study: <{string.Join("|", Phases.Study)}>)");
             case "check":
                 return parsed.Positional.ElementAtOrDefault(1) switch
                 {
