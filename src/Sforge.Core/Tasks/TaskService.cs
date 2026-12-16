@@ -136,10 +136,14 @@ public static partial class TaskService
         var progressNote = progress is { ExitCode: ExitCodes.Ok } ? $" {progress.Message}" : " Progress is empty: run sforge progress init.";
 
         return Outcome.Ok(
-            $"Started {id.Value}: branch {branch} from {baseRef}, worktree {worktreePath}.{progressNote}",
+            $"Started {id.Value}: branch {branch} {StartPoint(options.At, baseRef, at)}, worktree {worktreePath}.{progressNote}",
             new { id = id.Value, type = type.ToKey(), branch, baseRef, worktree = worktreePath, req = workshop.ReqPath,
                   progress = progress?.ExitCode == ExitCodes.Ok, at });
     }
+
+    /// <summary>Where a workshop starts, for the start message: the base, or the ref and commit a study starts at.</summary>
+    private static string StartPoint(string? atRef, string baseRef, string? at) =>
+        at is null ? $"from {baseRef}" : $"at {atRef ?? baseRef} ({at[..Math.Min(12, at.Length)]})";
 
     /// <summary>The full sha of the commit <paramref name="reference"/> names, locally or on the remote; null when none.</summary>
     private static string? ResolveCommit(GitRunner git, SforgeConfig config, string reference)
