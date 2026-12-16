@@ -220,7 +220,8 @@ public static partial class TaskService
                         SessionStates.Aggregate(sessions),
                         sessions.Count == 0 ? null : sessions.Max(s => s.UpdatedAt),
                         sessions.OrderByDescending(s => s.UpdatedAt).ThenBy(s => s.SessionId, StringComparer.Ordinal)
-                            .Select(s => new WorkshopSession(s.SessionId, s.Role, s.State, s.UpdatedAt)).ToList()));
+                            .Select(s => new WorkshopSession(s.SessionId, s.Role, s.State, s.UpdatedAt)).ToList(),
+                        ProgressOf(req)));
                 }
 
                 path = null;
@@ -228,6 +229,26 @@ public static partial class TaskService
         }
 
         return result.OrderBy(w => w.Id, StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>
+    /// The Progress counts of a req file (list-json): closed (done and n/a) and total steps, and the work step's
+    /// sub-steps when exactly one top-level step names phase `work`.
+    /// </summary>
+    private static WorkshopProgress ProgressOf(ReqFile req)
+    {
+        var steps = ProgressList.Parse(ReqDocument.Section(req.Body, "Progress")?.Text ?? string.Empty);
+        StepCount? work = null;
+        if (ProgressList.PhaseStep(steps, Phases.Work).Step is { } step)
+        {
+            var (start, end) = ProgressList.SubSteps(steps, steps.IndexOf(step));
+            work = new StepCount(Closed(steps[start..end]), end - start);
+        }
+
+        return new WorkshopProgress(Closed(steps), steps.Count, work);
+
+        static int Closed(IEnumerable<ProgressStep> steps) =>
+            steps.Count(s => s.Status is StepStatus.Done or StepStatus.NotApplicable);
     }
 
     /// <summary>
