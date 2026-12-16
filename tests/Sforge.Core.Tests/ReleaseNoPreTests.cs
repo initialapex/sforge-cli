@@ -38,12 +38,15 @@ public sealed class ReleaseNoPreTests : IDisposable
 
     private string ReleaseWorktree => Path.Combine(_repo.Root, ".claude", "worktrees", "20261216-release-v1-1-0");
 
-    /// <summary>Commits <paramref name="extra"/> (JSON members) into the .sforge.json on develop.</summary>
+    /// <summary>Commits <paramref name="extra"/> (JSON members) into the .sforge.json on develop, replacing an earlier preReleases.</summary>
     private void Settings(string extra)
     {
         _repo.Git.Run("checkout", "-q", "develop");
         var path = Path.Combine(_repo.Root, ".sforge.json");
-        var text = File.ReadAllText(path).Replace("\"version\": 1,", "\"version\": 1,\n  " + extra + ",");
+
+        // A duplicate key would let the last one win, so an earlier "preReleases" member goes first.
+        var current = string.Join("\n", File.ReadAllText(path).Split('\n').Where(l => !l.TrimStart().StartsWith("\"preReleases\"", StringComparison.Ordinal)));
+        var text = current.Replace("\"version\": 1,", "\"version\": 1,\n  " + extra + ",");
         _repo.Commit(_repo.Git, ".sforge.json", text, "chore: settings");
         _repo.Git.Run("checkout", "-q", "main");
     }
