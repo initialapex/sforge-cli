@@ -70,3 +70,12 @@ A submodule on GitHub under a GitLab root, or the other way round, is reported a
 `sforge pr submodules --json` lists the changed submodules in `data.submodules`, each with `path`, `commit`, `url`,
 `platform`, `target`, `targetSource` (`.sforge.json`, `remote default`, or `fallback`), `onTarget`, and `problem`
 (null when none). The forge pr phase reads it to open the submodule PRs and to point the root at the merged commits.
+
+### Final versions only: `"preReleases": false`
+
+A repository whose `.sforge.json` sets `"preReleases": false` releases only final versions `X.Y.Z`. Then
+`sforge release tag alpha|beta|rc`, `release plan --pre ...`, `release start --version X.Y.Z-<suffix>`, and
+`release package` with a pre-release version exit `1`, name the setting, and tag or package nothing; release with
+`sforge release start --version X.Y.Z` instead. `release plan` without `--pre` still recommends the next version.
+Without the key, pre-releases work as before. The sforge plugin sets it: a pre-release tag leaves
+`.claude-plugin/plugin.json` unchanged, so Claude Code would keep the installed plugin at the old version.

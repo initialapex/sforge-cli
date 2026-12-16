@@ -124,4 +124,17 @@ public sealed class CliHelpTests : IDisposable
         Assert.Equal(ExitCodes.Usage, unknown.Code);
         Assert.Contains("Unknown command 'nosuch'.", unknown.Err);
     }
+
+    [Fact]
+    [Trait("AC", "cli.help-names-prereleases")]
+    public void ReleaseHelp_NamesThePreReleasesSetting()
+    {
+        var whole = Run(_folder, "help");
+        var release = Run(_folder, "help", "release");
+
+        Assert.Equal(0, whole.Code);
+        Assert.Equal(0, release.Code);
+        Assert.Contains("preReleases", whole.Out, StringComparison.Ordinal);
+        Assert.Contains("preReleases", release.Out, StringComparison.Ordinal);
+    }
 }
