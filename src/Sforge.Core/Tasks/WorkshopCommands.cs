@@ -37,6 +37,13 @@ public static class WorkshopCommands
             return Outcome.Error($"Unknown phase '{phase}' for a {req.Type}. Use one of: {string.Join(", ", phases)}.");
         }
 
+        // report-gate: a study reaches its report only through a passing check report, on every path.
+        if (phase == Phases.Report && req.Type == TaskType.Study.ToKey()
+            && ReportCheck.Run(workshop, req) is { Count: > 0 } problems)
+        {
+            return Outcome.Error("Phase report needs a passing sforge check report:\n- " + string.Join("\n- ", problems), new { problems });
+        }
+
         var previous = req.Phase;
         File.WriteAllText(workshop.ReqPath, ReqDocument.SetFrontmatter(text, "phase", phase));
         return Outcome.Ok($"Phase: {previous} -> {phase}.", new { previous, phase });
@@ -205,8 +212,25 @@ public static class WorkshopCommands
     }
 
     /// <summary><c>sforge check report</c>: the study's report may go to the developer (check, report-check-scope).</summary>
-    public static Outcome CheckReport(string directory) =>
-        throw new NotImplementedException();
+    public static Outcome CheckReport(string directory)
+    {
+        var workshop = Find(directory);
+        if (workshop is null)
+        {
+            return NotInWorkshop(directory);
+        }
+
+        var req = ReqFile.Load(workshop.ReqPath);
+        if (req.Type != TaskType.Study.ToKey())
+        {
+            return Outcome.Error($"check report is for a study; a {req.Type} checks its PR with sforge check pr.");
+        }
+
+        var problems = ReportCheck.Run(workshop, req);
+        return problems.Count == 0
+            ? Outcome.Ok("The report passes the check.", new { problems })
+            : Outcome.Error("The report does not pass the check:\n- " + string.Join("\n- ", problems), new { problems });
+    }
 
     public static Outcome ShowProgress(string directory)
     {
