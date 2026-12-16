@@ -95,6 +95,9 @@ public sealed class SforgeConfig
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         ReadCommentHandling = JsonCommentHandling.Skip,
         AllowTrailingCommas = true,
+
+        // With duplicates allowed the last key wins silently, so a second "preReleases" hid the first (710541d).
+        AllowDuplicateProperties = false,
     };
 
     public static string PathFor(string repoRoot) => Path.Combine(repoRoot, FileName);
