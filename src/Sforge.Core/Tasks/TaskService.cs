@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Sforge.Core.Archive;
 using Sforge.Core.Config;
@@ -264,7 +265,8 @@ public static partial class TaskService
         var found = FindOne(directory, id, out var mainRoot, out var workshop);
         if (found is not null)
         {
-            return found;
+            // rerun-record: no workshop, but an abandon may have started and then failed to remove its folder.
+            return mainRoot is not null && workshop is null ? FinishPartialAbandon(mainRoot, id, confirmed) ?? found : found;
         }
 
         var config = SforgeConfig.Locate(mainRoot!);
@@ -284,6 +286,7 @@ public static partial class TaskService
 
         // abandon-reason (ROLE-09): a reason keeps the record; without one nothing is kept.
         var archived = string.Empty;
+        string? archiveFolder = null;
         if (!string.IsNullOrWhiteSpace(reason))
         {
             var archive = TaskArchive.Write(mainRoot!, config, workshop, ArchiveStatus.Abandoned, reason, null, DateTimeOffset.Now);
@@ -293,18 +296,120 @@ public static partial class TaskService
             }
 
             archived = " " + archive.Message;
+            archiveFolder = Path.Combine(TaskArchive.RootFor(config, mainRoot!), workshop.Id);
         }
 
-        // abandon-scope: abandon keeps its manual clean-up advice; a re-run of abandon has no record to finish from.
-        var advice = $"Close what uses the folder (a shell or a program started in it), delete the folder, then from {mainRoot} run:\n" +
-            $"  git worktree prune\n  git branch -D {workshop.Branch}";
-        if (RemoveWorkshop(git, mainRoot!, workshop, claude, archived.Trim(), advice) is { } failed)
+        // rerun-record: git drops the worktree's admin entry before it fails on a folder in use, so this record is
+        // the only way a re-run finds the leftover folder and branch.
+        var recordPath = AbandonRecordPath(mainRoot!, workshop.Id);
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(recordPath)!);
+            File.WriteAllText(recordPath,
+                JsonSerializer.Serialize(new AbandonRecord(workshop.Id, workshop.Branch, workshop.Path, archiveFolder), RecordJson) + "\n");
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return Outcome.Error($"Could not write {recordPath}: {exception.Message} Nothing was deleted.", new { id = workshop.Id });
+        }
+
+        if (RemoveWorkshop(git, mainRoot!, workshop, claude, archived.Trim(), RerunAdvice(mainRoot!, "abandon", workshop.Id)) is { } failed)
         {
             return failed;
         }
 
+        File.Delete(recordPath);
         return Outcome.Ok($"Abandoned {workshop.Id}: removed {workshop.Path} and the branch {workshop.Branch}.{archived}",
             new { id = workshop.Id, branch = workshop.Branch, lostCommits = lost });
+    }
+
+    /// <summary>What a confirmed abandon is deleting, kept until it completes (rerun-record).</summary>
+    private sealed record AbandonRecord(string Id, string Branch, string Worktree, string? Archive);
+
+    private static readonly JsonSerializerOptions RecordJson = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
+
+    private static string AbandonRecordPath(string mainRoot, string id) =>
+        Path.Combine(mainRoot, Workshop.LocalFolderName, "abandoning", id + ".json");
+
+    /// <summary>
+    /// Finishes an abandon that could not remove its worktree folder (rerun-record, rerun-confirm, rerun-archive): asks
+    /// again without <paramref name="confirmed"/>, then deletes the leftover folder, the worktree admin entries, and the
+    /// branch, never touching the archive. Null when <paramref name="id"/> has no abandon record.
+    /// </summary>
+    private static Outcome? FinishPartialAbandon(string mainRoot, string id, bool confirmed)
+    {
+        var path = AbandonRecordPath(mainRoot, id);
+        if (!TaskId.TryParse(id, out _) || !File.Exists(path))
+        {
+            return null;
+        }
+
+        AbandonRecord? record;
+        try
+        {
+            record = JsonSerializer.Deserialize<AbandonRecord>(File.ReadAllText(path), RecordJson);
+        }
+        catch (JsonException exception)
+        {
+            return Outcome.Error($"The abandon record {path} is not readable: {exception.Message}", new { id });
+        }
+
+        if (record is null)
+        {
+            return Outcome.Error($"The abandon record {path} is empty.", new { id });
+        }
+
+        var (branch, folder) = (record.Branch, record.Worktree);
+        var kept = record.Archive is null ? string.Empty : $" Kept the archive {record.Archive}.";
+        var git = new GitRunner(mainRoot);
+        var hasBranch = git.BranchExists(branch);
+        var hasFolder = Directory.Exists(folder);
+        if (!hasBranch && !hasFolder)
+        {
+            File.Delete(path);
+            return Outcome.Ok($"{id} is already abandoned.{kept}", new { id, archive = record.Archive });
+        }
+
+        if (!confirmed)
+        {
+            var lost = hasBranch ? UnmergedCommits(git, SforgeConfig.Locate(mainRoot), branch) : [];
+            var list = lost.Count == 0 ? "no commits" : $"{lost.Count} commit(s):\n  " + string.Join("\n  ", lost);
+            var deletes = string.Join(" and ",
+                new[] { hasFolder ? $"the leftover folder {folder}" : null, hasBranch ? $"the branch {branch} with {list}" : null }.OfType<string>());
+            return Outcome.NeedsConfirmation(
+                $"Finishing the abandon of {id} deletes {deletes}\nAsk the developer; run again with --yes to delete.",
+                new { id, branch, worktree = folder, lostCommits = lost });
+        }
+
+        if (hasFolder)
+        {
+            if (IsListedWorktree(git, folder))
+            {
+                return Outcome.Error($"{folder} is still a git worktree, so sforge does not delete it. Run sforge list to see the workshops.",
+                    new { id, worktree = folder });
+            }
+
+            try
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                return Outcome.Error(
+                    $"Removing the leftover folder {folder} of {id} failed: {exception.Message}\n{RerunAdvice(mainRoot, "abandon", id)}",
+                    new { id, branch, worktree = folder });
+            }
+        }
+
+        git.TryRun("worktree", "prune");
+        if (hasBranch)
+        {
+            git.Run("branch", "-D", branch);
+        }
+
+        File.Delete(path);
+        var removed = string.Join(" and ", new[] { hasFolder ? folder : null, hasBranch ? $"the branch {branch}" : null }.OfType<string>());
+        return Outcome.Ok($"Finished abandoning {id}: removed {removed}.{kept}", new { id, branch, worktree = folder, archive = record.Archive });
     }
 
     /// <summary>
@@ -369,7 +474,7 @@ public static partial class TaskService
         }
 
         // The merge (or, for a study, the absence of own commits) is verified above, so a forced branch delete loses nothing.
-        if (RemoveWorkshop(git, mainRoot!, workshop, claude, archive.Message, RerunAdvice(mainRoot!, workshop.Id)) is { } failed)
+        if (RemoveWorkshop(git, mainRoot!, workshop, claude, archive.Message, RerunAdvice(mainRoot!, "close", workshop.Id)) is { } failed)
         {
             return failed;
         }
@@ -378,10 +483,14 @@ public static partial class TaskService
             new { id = workshop.Id, branch = workshop.Branch, archive = archive.Data });
     }
 
-    /// <summary>failure-advice: why a close could not delete the worktree folder, and that a re-run finishes the job.</summary>
-    internal static string RerunAdvice(string mainRoot, string id) =>
+    /// <summary>
+    /// failure-advice, rerun-advice: why a <paramref name="command"/> (close or abandon) could not delete the worktree
+    /// folder, and that a re-run finishes the job; an abandon re-run is confirmed again with --yes.
+    /// </summary>
+    internal static string RerunAdvice(string mainRoot, string command, string id) =>
         "A process may be using the folder: a shell standing in it, or a program started in it or holding one of its files open. " +
-        $"Leave the folder (or close that program), then from {mainRoot} run sforge close {id} again; it finishes the close.";
+        $"Leave the folder (or close that program), then from {mainRoot} run sforge {command} {id}{(command == "abandon" ? " --yes" : string.Empty)} " +
+        $"again; it finishes the {command}.";
 
     /// <summary>
     /// Finishes a close that archived the task but could not remove its worktree folder (rerun-record, rerun-order):
@@ -441,7 +550,7 @@ public static partial class TaskService
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                return Outcome.Error($"Removing the leftover folder {folder} of {id} failed: {exception.Message}\n{RerunAdvice(mainRoot, id)}",
+                return Outcome.Error($"Removing the leftover folder {folder} of {id} failed: {exception.Message}\n{RerunAdvice(mainRoot, "close", id)}",
                     new { id, branch, worktree = folder });
             }
         }
