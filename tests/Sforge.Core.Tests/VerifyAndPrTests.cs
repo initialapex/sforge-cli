@@ -113,6 +113,87 @@ public sealed class VerifyAndPrTests : IDisposable
     }
 
     [Fact]
+    [Trait("AC", "verify-list.cases")]
+    public void VerifyList_ShowsEachCaseWithItsNewestResultAgainstHead()
+    {
+        var req = new Workshop(_worktree).ReqPath;
+        File.WriteAllText(req, File.ReadAllText(req).Replace("## Open",
+            "### panel.colors\n- level: auto\n- steps:\n  1. a -> b\n\n### panel.size\n- level: auto\n- steps:\n  1. a -> b\n\n## Open"));
+        Record("panel.led", "PASS", by: "developer");
+        var earlier = _git.Run("rev-parse", "HEAD").Output;
+        _repo.Commit(_git, "b.txt", "b", "fix: tweak");
+        Record("panel.colors", "PASS");
+        Record("panel.size", "FAIL");
+        var head = _git.Run("rev-parse", "HEAD").Output;
+
+        var stdout = new StringWriter();
+        var code = Sforge.Cli.Program.Run(["verify", "list", "--json"], new StringReader(string.Empty), stdout, new StringWriter(), _worktree);
+
+        Assert.Equal(ExitCodes.Ok, code);
+        var data = System.Text.Json.Nodes.JsonNode.Parse(stdout.ToString())!["data"]!;
+        Assert.Equal(head, data["head"]!.GetValue<string>());
+        var cases = data["cases"]!.AsArray().ToDictionary(c => c!["id"]!.GetValue<string>(), c => c!);
+        Assert.Equal(["panel.rows", "panel.led", "panel.colors", "panel.size"], data["cases"]!.AsArray().Select(c => c!["id"]!.GetValue<string>()));
+
+        Assert.Null(cases["panel.rows"]["latest"]);
+        Assert.False(cases["panel.rows"]["atHead"]!.GetValue<bool>());
+        Assert.False(cases["panel.rows"]["ok"]!.GetValue<bool>());
+        Assert.Equal("'panel.rows' has no verification result.", cases["panel.rows"]["problem"]!.GetValue<string>());
+
+        Assert.Equal("manual", cases["panel.led"]["level"]!.GetValue<string>());
+        Assert.Equal("PASS", cases["panel.led"]["latest"]!["result"]!.GetValue<string>());
+        Assert.Equal(earlier, cases["panel.led"]["latest"]!["commit"]!.GetValue<string>());
+        Assert.Equal("developer", cases["panel.led"]["latest"]!["by"]!.GetValue<string>());
+        Assert.Equal(".sforge/evidence/panel.led", cases["panel.led"]["latest"]!["evidence"]!.GetValue<string>());
+        Assert.NotNull(cases["panel.led"]["latest"]!["recordedAt"]);
+        Assert.False(cases["panel.led"]["atHead"]!.GetValue<bool>());
+        Assert.False(cases["panel.led"]["ok"]!.GetValue<bool>());
+        Assert.Contains("verify it again", cases["panel.led"]["problem"]!.GetValue<string>());
+
+        Assert.True(cases["panel.colors"]["atHead"]!.GetValue<bool>());
+        Assert.True(cases["panel.colors"]["ok"]!.GetValue<bool>());
+        Assert.Null(cases["panel.colors"]["problem"]);
+
+        Assert.True(cases["panel.size"]["atHead"]!.GetValue<bool>());
+        Assert.False(cases["panel.size"]["ok"]!.GetValue<bool>());
+        Assert.Equal("'panel.size' is FAIL.", cases["panel.size"]["problem"]!.GetValue<string>());
+
+        var summary = data["summary"]!;
+        Assert.Equal(4, summary["total"]!.GetValue<int>());
+        Assert.Equal(1, summary["ok"]!.GetValue<int>());
+        Assert.Equal(1, summary["unverified"]!.GetValue<int>());
+        Assert.Equal(1, summary["failed"]!.GetValue<int>());
+        Assert.Equal(1, summary["outdated"]!.GetValue<int>());
+
+        // check pr says the same about each case.
+        var gate = PrCommands.Check(_worktree).Message;
+        foreach (var problem in cases.Values.Select(c => c["problem"]).OfType<System.Text.Json.Nodes.JsonNode>())
+        {
+            Assert.Contains(problem.GetValue<string>(), gate);
+        }
+    }
+
+    [Fact]
+    public void ACaseMadeManualAfterASessionPassedIt_NeedsTheDeveloper()
+    {
+        Record("panel.rows", "PASS");
+        var req = new Workshop(_worktree).ReqPath;
+        File.WriteAllText(req, File.ReadAllText(req).Replace("### panel.rows\n- level: auto", "### panel.rows\n- level: manual"));
+
+        var outcome = VerifyList.Run(_worktree);
+
+        var view = (VerifyListView)outcome.Data!;
+        var rows = view.Cases.Single(c => c.Id == "panel.rows");
+        Assert.False(rows.Ok);
+        Assert.Equal("manual", rows.Level);
+        Assert.Equal("'panel.rows' is manual and needs the developer's confirmation.", rows.Problem);
+        Assert.Equal(1, view.Summary.NeedsDeveloper);
+        Assert.Equal(view.Summary.Total,
+            view.Summary.Ok + view.Summary.Unverified + view.Summary.Failed + view.Summary.Outdated + view.Summary.NeedsDeveloper);
+        Assert.Contains(rows.Problem!, PrCommands.Check(_worktree).Message);
+    }
+
+    [Fact]
     public void ThePrBody_HasWhyVerificationAndMarkedGaps()
     {
         Record("panel.rows", "PASS");

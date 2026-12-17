@@ -53,9 +53,25 @@ public static partial class PlaybookLint
                 problems.Add($"playbooks/{type.ToKey()}.md does not name phase `{phase}` (run it, or mark it n/a).");
             }
 
-            foreach (var unknown in named.Where(p => !SharedPhases.Contains(p)))
+            // A study's own phases are known only in study.md.
+            var ownPhases = type == TaskType.Study ? Phases.Study : [];
+            foreach (var unknown in named.Where(p => !SharedPhases.Contains(p) && !ownPhases.Contains(p)))
             {
                 problems.Add($"playbooks/{type.ToKey()}.md names an unknown phase `{unknown}`.");
+            }
+
+            // work-step-marker: progress add and check report find these steps in Progress by the phase they name.
+            if (type == TaskType.Study)
+            {
+                var steps = ProgressList.NumberedSteps(text).ToList();
+                foreach (var phase in new[] { Phases.Work, Phases.Report })
+                {
+                    var count = steps.Count(s => ProgressList.NamesPhase(s.Text, phase));
+                    if (count != 1)
+                    {
+                        problems.Add($"playbooks/{type.ToKey()}.md needs exactly one step that names phase `{phase}` (found {count}).");
+                    }
+                }
             }
         }
 

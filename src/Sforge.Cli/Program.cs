@@ -72,6 +72,19 @@ public static class Program
                     parsed.Option("repo") ?? cwd,
                     SforgeExecutable,
                     parsed.Flag("replace-hooks-path"))), parsed, stdout, stderr);
+            case "doctor":
+            {
+                var outcome = Sforge.Core.Doctor.DoctorService.Run(new Sforge.Core.Doctor.DoctorOptions(
+                    Path.GetFullPath(parsed.Option("repo") ?? cwd, cwd), SforgeExecutable, new ProcessRunner()));
+                if (parsed.Flag("json"))
+                {
+                    return Write(outcome, parsed, stdout, stderr);
+                }
+
+                // The list is the answer, also when an item is not ok.
+                stdout.WriteLine(outcome.Message);
+                return outcome.ExitCode;
+            }
             case "start":
                 return Write(TaskService.Start(new StartOptions(
                     cwd,
@@ -80,7 +93,8 @@ public static class Program
                     parsed.Option("title"),
                     parsed.Option("version"),
                     DateTimeOffset.Now,
-                    WorkshopCommands.PluginRoot(parsed.Option("plugin")))), parsed, stdout, stderr);
+                    WorkshopCommands.PluginRoot(parsed.Option("plugin")),
+                    parsed.Option("at"))), parsed, stdout, stderr);
             case "progress":
                 return parsed.Positional.ElementAtOrDefault(1) switch
                 {
@@ -89,10 +103,15 @@ public static class Program
                     "set" when parsed.Positional.Count >= 4 => Write(
                         WorkshopCommands.SetProgress(cwd, parsed.Positional[2], parsed.Positional[3], parsed.Option("note")),
                         parsed, stdout, stderr),
-                    _ => UsageError(stderr, "Usage: sforge progress init | show | set <step id> <done|doing|todo|na> [--note \"...\"]"),
+                    "add" when parsed.Positional.Count >= 3 => Write(
+                        WorkshopCommands.AddProgress(cwd, parsed.Positional[2], parsed.Option("after")), parsed, stdout, stderr),
+                    _ => UsageError(stderr, ProgressUsage),
                 };
             case "list":
-                return Write(TaskService.List(cwd), parsed, stdout, stderr);
+                return Write(TaskService.List(cwd, new ClaudeSessions(
+                    new ProcessRunner(),
+                    Environment.GetEnvironmentVariable(ClaudeSessions.ConfigVariable),
+                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))), parsed, stdout, stderr);
             case "abandon":
                 return parsed.Positional.Count < 2
                     ? UsageError(stderr, "abandon needs the task id: sforge abandon <id> [--reason \"...\"] [--yes]")
@@ -106,14 +125,16 @@ public static class Program
             case "phase":
                 return parsed.Positional.ElementAtOrDefault(1) == "set" && parsed.Positional.Count >= 3
                     ? Write(WorkshopCommands.SetPhase(cwd, parsed.Positional[2]), parsed, stdout, stderr)
-                    : UsageError(stderr, $"Usage: sforge phase set <{string.Join("|", Phases.All)}>");
+                    : UsageError(stderr,
+                        $"Usage: sforge phase set <{string.Join("|", Phases.All)}> (a study: <{string.Join("|", Phases.Study)}>)");
             case "check":
                 return parsed.Positional.ElementAtOrDefault(1) switch
                 {
                     "spec" => Write(WorkshopCommands.CheckSpec(cwd), parsed, stdout, stderr),
+                    "report" => Write(WorkshopCommands.CheckReport(cwd), parsed, stdout, stderr),
                     "pr" => Write(PrCommands.Check(cwd), parsed, stdout, stderr),
                     "automation-id" => Write(Sforge.Core.Checks.AutomationIdCheck.Run(cwd, parsed.Option("base"), parsed.Flag("all")), parsed, stdout, stderr),
-                    _ => UsageError(stderr, "Usage: sforge check spec | pr | automation-id [--base <ref>] [--all]"),
+                    _ => UsageError(stderr, "Usage: sforge check spec | report | pr | automation-id [--base <ref>] [--all]"),
                 };
             case "lint":
                 return parsed.Positional.ElementAtOrDefault(1) == "playbooks"
@@ -131,16 +152,28 @@ public static class Program
                     _ => UsageError(stderr, "Usage: sforge lock check [--staged|--head] [--base <ref>] [--message-file <file>] | lock list"),
                 };
             case "verify":
-                return parsed.Positional.ElementAtOrDefault(1) == "record" && parsed.Positional.Count >= 4
-                    ? Write(VerifyResults.Record(cwd, parsed.Positional[2], parsed.Positional[3], parsed.Option("by"),
-                        parsed.Option("evidence"), parsed.Option("note"), DateTimeOffset.Now), parsed, stdout, stderr)
-                    : UsageError(stderr, "Usage: sforge verify record <case id> <PASS|PASS+NOTES|FAIL|INCONCLUSIVE> [--evidence <path>] [--note \"...\"] [--by developer|verifier|session]");
+                return parsed.Positional.ElementAtOrDefault(1) switch
+                {
+                    "record" when parsed.Positional.Count >= 4 => Write(VerifyResults.Record(cwd, parsed.Positional[2], parsed.Positional[3],
+                        parsed.Option("by"), parsed.Option("evidence"), parsed.Option("note"), DateTimeOffset.Now), parsed, stdout, stderr),
+                    "list" => Write(VerifyList.Run(cwd), parsed, stdout, stderr),
+                    _ => UsageError(stderr,
+                        "Usage: sforge verify record <case id> <PASS|PASS+NOTES|FAIL|INCONCLUSIVE> [--evidence <path>] [--note \"...\"] [--by developer|verifier|session]\n" +
+                        "       sforge verify list"),
+                };
+            case "req":
+                return parsed.Positional.ElementAtOrDefault(1) == "show"
+                    ? Write(ReqShow.Run(cwd), parsed, stdout, stderr)
+                    : UsageError(stderr, "Usage: sforge req show");
             case "lessons":
                 return RunLessons(parsed, cwd, stdout, stderr);
             case "pr":
-                return parsed.Positional.ElementAtOrDefault(1) == "body"
-                    ? Write(PrCommands.Body(cwd), parsed, stdout, stderr)
-                    : UsageError(stderr, "Usage: sforge pr body");
+                return parsed.Positional.ElementAtOrDefault(1) switch
+                {
+                    "body" => Write(PrCommands.Body(cwd), parsed, stdout, stderr),
+                    "submodules" => Write(Submodules.Run(cwd), parsed, stdout, stderr),
+                    _ => UsageError(stderr, "Usage: sforge pr body | submodules"),
+                };
             case "serial":
                 return RunSerial(parsed, stdout, stderr);
             case "ui":
@@ -183,6 +216,9 @@ public static class Program
         ClaudeHooks.SetState(cwd, state, Participants.Process, DateTimeOffset.Now);
         return Write(Outcome.Ok($"State: {SessionStates.ToKey(state)}."), parsed, stdout, stderr);
     }
+
+    private const string ProgressUsage =
+        "Usage: sforge progress init | show | set <step id> <done|doing|todo|na> [--note \"...\"] | add \"<text>\" [--after <step id>]";
 
     private const string ThreadUsage =
         "Usage: sforge thread open --topic \"<topic>\" [--slug <name>] [--with <role,role>] [--yes]\n" +
@@ -565,14 +601,19 @@ public static class Program
 
         Commands:
           setup [--repo <folder>] [--replace-hooks-path]   Deploy sforge into a repository
-          start --type <type> --name <name> [--title <text>] [--version X.Y.Z]
+          doctor [--repo <folder>]                         Check this machine and this repository before agents start
+          start --type <type> --name <name> [--title <text>] [--version X.Y.Z] [--at <ref>]
                                                            Start a task: branch, worktree, req file
+                                                           (--at: a study only, the branch or commit to start at)
           list                                             List unfinished workshops
           abandon <id> [--reason "..."] [--yes]            Delete a task that will not be merged (archived with a reason)
-          close <id>                                       Archive a merged task, then clean it up
+          close <id>                                       Archive a merged task (a study: one with no own commits
+                                                           and a close summary in its report), then clean it up
           state set <idle|running|waiting>                 Set the agent state of this session in this workshop
           phase set <phase>                                Set the phase in the req file of this workshop
           check spec                                       Run the spec gate on this workshop's req file
+          check report                                     Check a study's Progress and .sforge/report.html before its report
+          req show                                         This workshop's req file: Goal, Decisions, Acceptance, Open, Progress
           check automation-id [--base <ref>] [--all]      WPF controls need an AutomationId (changed lines only)
           lint playbooks [--plugin <folder>]               Check the forge playbooks of the sforge plugin
           target                                           Check, run, and commit the target tests (starts the lock)
@@ -580,12 +621,14 @@ public static class Program
                                                            Compare locked tests with the target commit
           verify record <case> <result> [--evidence <path>] [--note "..."] [--by developer|verifier|session]
                                                            Record a verification result for HEAD (--by: who verified; session by default)
+          verify list                                      Every acceptance case with its newest result and whether it covers HEAD
           lessons add --kind <slug> --scope <project|sforge> --what "..." [--where "..."] [--fix "..."]
                                                            Record a correction (kept on this machine only)
           lessons list [--task <id>]                       This repository's corrections by kind; repeated kinds marked
           lessons export --to <folder> [--dry-run]         Write the lessons about sforge itself, without project details
           check pr                                         Check that the PR may open
           pr body                                          Draft the PR description into .sforge/pr-body.md
+          pr submodules                                    List the changed submodules and their target branches
           ui launch | doctor | tree | click | type | select | read | wait | screenshot | close
                                                            Drive a WPF app by AutomationId (run 'sforge ui' for options)
           serial list | expect | log | doctor --port <COMn> ...
@@ -594,6 +637,8 @@ public static class Program
                                                            Plan the version, start the release branch, tag a pre-release, package, finish
                                                            (package makes the zips with their SHA256; finish merges into main, tags,
                                                            merges back into develop, and pushes)
+                                                           "preReleases": false in .sforge.json refuses alpha, beta, rc,
+                                                           and pre-release versions
           version check [--scripts <folder>] [--package-scripts <folder>]
                                                            Toolchains, version source, copied generator and package scripts
           guard --command "<command>" [--cwd <folder>]     Check whether a command needs confirmation
@@ -604,14 +649,14 @@ public static class Program
           role list                                        The roles: built-in ones merged with roles.definitions
           meet run <thread> [--backend background|headless] [--turn-timeout 30] [--max-cost <USD>] [--plugin-dir <folder>]
                                                            Wake the roles a thread's messages name until a stop point
-          progress init | show | set <step id> <done|doing|todo|na> [--note "..."]
+          progress init | show | set <step id> <done|doing|todo|na> [--note "..."] | add "<text>" [--after <step id>]
                                                            The playbook checklist in this workshop's Progress
           hook claude pre-tool-use | claude pre-edit | claude post-edit | claude session-start | claude state <state>
                | git commit-msg <file>                     Hook entry points
           --version                                        Print the version
 
         Add --json to get machine-readable output.
-        Types: feat, fix, refactor, perf, docs, hotfix, chore.
+        Types: feat, fix, refactor, perf, docs, hotfix, chore, study.
         Exit codes: 0 ok, 1 error, 3 needs the developer's confirmation, 64 usage error.
         """;
 }

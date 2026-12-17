@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.3.0 (2026-12-17)
+
+### Features
+
+- sforge doctor: the setup check for the app and the terminal (#16)
+- req show, verify list, and the source field for the app (#15)
+- show the state of each session of a workshop (#17)
+- block the root PR until changed submodule pointers are on their target branch (#19)
+- fetch a missing submodule commit and give up on a hanging fetch (#20)
+- refuse pre-releases when .sforge.json sets preReleases false (#21)
+- support the workspace type study (#23)
+
+### Fixes
+
+- show the real state of each session (#18)
+- finish a partial close on a re-run (#24)
+- finish a partial abandon on a re-run (#25)
+
+### Other changes
+
+- reject duplicate keys in .sforge.json (#22)
+
 ## v0.2.0 (2026-12-09)
 
 ### Features

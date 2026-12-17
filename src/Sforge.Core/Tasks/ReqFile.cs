@@ -12,8 +12,18 @@ public static class Phases
     public const string Verify = "verify";
     public const string Integrate = "integrate";
     public const string Pr = "pr";
+    public const string Plan = "plan";
+    public const string Work = "work";
+    public const string Report = "report";
 
+    /// <summary>The phases of every type but study.</summary>
     public static IReadOnlyList<string> All { get; } = [Spec, Target, Implement, Verify, Integrate, Pr];
+
+    /// <summary>The phases of a study, which ends in a report instead of a merge.</summary>
+    public static IReadOnlyList<string> Study { get; } = [Plan, Work, Report];
+
+    /// <summary>The phases of the task type <paramref name="type"/> (its key, such as <c>study</c>).</summary>
+    public static IReadOnlyList<string> For(string? type) => type == TaskType.Study.ToKey() ? Study : All;
 }
 
 /// <summary>
@@ -45,10 +55,11 @@ public sealed class ReqFile
     public string? Phase => Get("phase");
     public string? Branch => Get("branch");
     public string? Base => Get("base");
+    public string? At => Get("at");
 
-    /// <summary>Builds the content of a new req file.</summary>
+    /// <summary>Builds the content of a new req file; <paramref name="at"/> is the start commit of a study.</summary>
     public static string CreateSkeleton(TaskId id, TaskType type, string title, string branch, string baseRef,
-        DateTimeOffset created)
+        DateTimeOffset created, string? at = null)
     {
         var sb = new StringBuilder();
         sb.Append("---\n");
@@ -56,9 +67,14 @@ public sealed class ReqFile
         sb.Append(CultureInfo.InvariantCulture, $"id: {id.Value}\n");
         sb.Append(CultureInfo.InvariantCulture, $"title: {Quote(title)}\n");
         sb.Append(CultureInfo.InvariantCulture, $"type: {type.ToKey()}\n");
-        sb.Append(CultureInfo.InvariantCulture, $"phase: {Phases.Spec}\n");
+        sb.Append(CultureInfo.InvariantCulture, $"phase: {Phases.For(type.ToKey())[0]}\n");
         sb.Append(CultureInfo.InvariantCulture, $"branch: {branch}\n");
         sb.Append(CultureInfo.InvariantCulture, $"base: {baseRef}\n");
+        if (at is not null)
+        {
+            sb.Append(CultureInfo.InvariantCulture, $"at: {at}\n");
+        }
+
         sb.Append(CultureInfo.InvariantCulture, $"created: {created.ToString("yyyy-MM-ddTHH:mm:sszzz", CultureInfo.InvariantCulture)}\n");
         sb.Append("---\n\n");
         sb.Append("## Goal\n\n<!-- One or two sentences: the problem to solve or the outcome wanted. -->\n\n");

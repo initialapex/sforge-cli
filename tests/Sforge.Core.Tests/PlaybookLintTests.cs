@@ -43,9 +43,47 @@ public class PlaybookLintTests
     private static string AllPhases =>
         string.Join("\n", PlaybookLint.SharedPhases.Select(p => $"Run phase `{p}`."));
 
+    /// <summary>The steps that mark a study's own phases: exactly one step each names phase `work` and phase `report`.</summary>
+    private const string StudySteps = "\n1. Phase `plan`: plan your steps.\n2. Phase `work`: work your steps.\n3. Phase `report`: write the report.\n";
+
+    private static string Consistent(TaskType type) => type == TaskType.Study ? AllPhases + StudySteps : AllPhases;
+
     [Fact]
     public void ConsistentPlaybooks_Pass() =>
-        Assert.Equal(ExitCodes.Ok, PlaybookLint.Run(MakePlugin(_ => AllPhases)).ExitCode);
+        Assert.Equal(ExitCodes.Ok, PlaybookLint.Run(MakePlugin(Consistent)).ExitCode);
+
+    [Fact]
+    [Trait("AC", "lint.study-playbook")]
+    public void AStudyPlaybookWithItsOwnPhases_Passes()
+    {
+        var outcome = PlaybookLint.Run(MakePlugin(Consistent));
+        Assert.True(outcome.ExitCode == ExitCodes.Ok, outcome.Message);
+    }
+
+    [Theory]
+    [Trait("AC", "lint.study-playbook")]
+    [InlineData("2. Phase `work`: work your steps.\n", "", "`work`")]
+    [InlineData("2. Phase `work`: work your steps.\n", "2. Phase `work`: work your steps.\n4. Phase `work`: again.\n", "`work`")]
+    [InlineData("3. Phase `report`: write the report.\n", "", "`report`")]
+    [InlineData("3. Phase `report`: write the report.\n", "3. Phase `report`: write the report.\n4. Phase `report`: again.\n", "`report`")]
+    public void AStudyPlaybookWithoutExactlyOneWorkOrReportStep_IsReported(string from, string to, string phase)
+    {
+        var outcome = PlaybookLint.Run(MakePlugin(t => t == TaskType.Study ? (AllPhases + StudySteps).Replace(from, to) : AllPhases));
+
+        Assert.Equal(ExitCodes.Error, outcome.ExitCode);
+        Assert.Contains("study.md", outcome.Message);
+        Assert.Contains(phase, outcome.Message);
+    }
+
+    [Fact]
+    [Trait("AC", "lint.study-playbook")]
+    public void AnotherPlaybookNamingPhaseWork_IsReported()
+    {
+        var outcome = PlaybookLint.Run(MakePlugin(t => t == TaskType.Feat ? AllPhases + "\n1. Phase `work`: work.\n" : Consistent(t)));
+
+        Assert.Equal(ExitCodes.Error, outcome.ExitCode);
+        Assert.Contains("feat.md names an unknown phase `work`", outcome.Message);
+    }
 
     [Fact]
     public void AMissingPhase_IsReported()

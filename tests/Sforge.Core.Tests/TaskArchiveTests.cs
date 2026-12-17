@@ -130,6 +130,59 @@ public sealed class TaskArchiveTests : IDisposable
         Assert.Equal("<html>mockup v1</html>", File.ReadAllText(Path.Combine(Archive, "scratch", "settings-v1.html")));
     }
 
+    /// <summary>Adds Decisions to the req file: one per (slug, decision, by, source or null).</summary>
+    private void AddDecisions(params (string Slug, string Decision, string By, string? Source)[] decisions)
+    {
+        var path = Path.Combine(Worktree, ".sforge", "req.md");
+        var entries = string.Concat(decisions.Select(d =>
+            $"### {d.Slug}\n- decision: {d.Decision}\n- why: Asked.\n- by: {d.By}\n" + (d.Source is null ? string.Empty : $"- source: {d.Source}\n") + "\n"));
+        var text = File.ReadAllText(path).Replace("\r\n", "\n");
+        var start = text.IndexOf("## Decisions\n", StringComparison.Ordinal) + "## Decisions\n".Length;
+        File.WriteAllText(path, text[..start] + "\n" + entries + text[start..]);
+    }
+
+    private string DecisionRequestOf(string thread) =>
+        ThreadStore.Find(Worktree).Store!.Messages(thread).Single(m => m.Kind == MessageKinds.DecisionRequest).Id;
+
+    [Fact]
+    [Trait("AC", "req-source.archive")]
+    public void Close_NotesWhichDecisionCameFromWhichThread()
+    {
+        var thread = DesignThread();
+        var request = DecisionRequestOf(thread);
+        AddDecisions(("page-layout", "One long page.", "developer", $"{thread}#{request}"), ("storage", "Settings in a JSON file.", "agent", null));
+        Merge();
+
+        var outcome = TaskService.Close(_repo.Root, Id, (_, _) => null);
+
+        Assert.True(outcome.ExitCode == ExitCodes.Ok, outcome.Message);
+        var record = Read(Archive, "meetings", thread + ".md");
+        var requests = record[record.IndexOf("## Decision requests", StringComparison.Ordinal)..record.IndexOf("## Decisions\n", StringComparison.Ordinal)];
+        Assert.Contains("→ decision `page-layout`: One long page.", requests);
+        var decisions = record[record.IndexOf("## Decisions\n", StringComparison.Ordinal)..record.IndexOf("## Discussion", StringComparison.Ordinal)];
+        Assert.Contains("- `page-layout`: One long page.", decisions);
+        Assert.Contains(request, decisions);
+        Assert.DoesNotContain("storage", decisions);
+
+        var workspace = Read(Archive, "workspace.md");
+        Assert.Contains("## Decisions\n", workspace);
+        Assert.Contains($"| `page-layout`: One long page. | developer | [Settings layout](meetings/{thread}.md) · {request} |", workspace);
+        Assert.Contains("| `storage`: Settings in a JSON file. | agent | — |", workspace);
+    }
+
+    [Fact]
+    [Trait("AC", "req-source.archive")]
+    public void ABrokenSource_IsArchivedAsText()
+    {
+        DesignThread();
+        AddDecisions(("page-layout", "One long page.", "developer", "20261206-0000-gone#20261206000000000-abcdef"));
+
+        var outcome = TaskService.Abandon(_repo.Root, Id, confirmed: true, reason: "dropped");
+
+        Assert.True(outcome.ExitCode == ExitCodes.Ok, outcome.Message);
+        Assert.Contains("| `page-layout`: One long page. | developer | `20261206-0000-gone#20261206000000000-abcdef` |", Read(Archive, "workspace.md"));
+    }
+
     [Fact]
     public void AThreadWithoutRecordedCosts_LeavesTheCostEmpty()
     {

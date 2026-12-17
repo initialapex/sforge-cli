@@ -29,3 +29,53 @@ For a release, run it on the tagged commit: the executable reports the tag's ver
 Run `sforge help`; `sforge <command> --help` (or `-h`, or `sforge help <command>`) shows one command and never
 runs it. Add `--json` for machine-readable output.
 Exit codes: `0` ok, `1` error, `3` needs the developer's confirmation, `64` usage error.
+
+### Session states in `sforge list --json`
+
+Each entry of `data.workshops` merges its sessions into one `state` (`waiting` if any session waits, else
+`running` if any runs, else `idle`) and `stateUpdatedAt`, the newest time of all sessions, which can come from
+another session than the state. `sessions` gives each session on its own, newest first:
+
+```json
+"state": "waiting",
+"stateUpdatedAt": "2026-12-14T13:30:00+08:00",
+"sessions": [
+  { "id": "0b6f2c1e-5d1a-4c7e-9f33-2a8d1e4b7c90", "role": "lead", "state": "idle", "updatedAt": "2026-12-14T13:30:00+08:00" },
+  { "id": "7e91d4a3-88b2-4f06-a1c5-6d3f0e2b9a14", "role": "ui-ux", "state": "waiting", "updatedAt": "2026-12-14T13:25:00+08:00" }
+]
+```
+
+`id` is the Claude Code session id, so a reader can leave out the sessions it started itself. A workshop without
+sessions has an empty array; an older CLI has no `sessions` field.
+
+The hooks write the states and their times to files, but no hook runs when a turn is interrupted or claude is killed.
+So when a file says `running` or `waiting`, `sforge list` asks `claude agents --json` once and shows what claude says
+about that session id; the times stay those of the hooks. A session that claude does not list is `idle` when
+`CLAUDE_CONFIG_DIR` (default `~/.claude`) holds its transcript; otherwise it may belong to another config folder. Then,
+and when claude gives no usable answer within 3 seconds, the state in the file is shown.
+
+### Submodules in `sforge check pr` and `sforge pr submodules`
+
+A root PR may open only when every submodule pointer the task changed (between the merge base with the base branch
+and HEAD) points at a commit on that submodule's target branch; `sforge check pr` lists one problem per submodule
+that does not. Only direct submodules are checked, not nested ones.
+
+The target branch is `baseBranch` of the submodule's `.sforge.json` at the pointed commit (`develop` when the file
+leaves it out, as in any sforge repository); without that file, the default branch of the submodule's remote
+(`<remote>/HEAD`), then `main`, then `master`. The check fetches the target branch first, so a merge on the server
+counts, and fetches the remote when the checkout lacks the pointed commit; a commit the remote lacks too is reported
+with the instruction to push it, and a failed fetch as a failed fetch. A fetch gives up after 60 seconds; then, as offline, what is already fetched decides.
+A submodule on GitHub under a GitLab root, or the other way round, is reported as not supported.
+
+`sforge pr submodules --json` lists the changed submodules in `data.submodules`, each with `path`, `commit`, `url`,
+`platform`, `target`, `targetSource` (`.sforge.json`, `remote default`, or `fallback`), `onTarget`, and `problem`
+(null when none). The forge pr phase reads it to open the submodule PRs and to point the root at the merged commits.
+
+### Final versions only: `"preReleases": false`
+
+A repository whose `.sforge.json` sets `"preReleases": false` releases only final versions `X.Y.Z`. Then
+`sforge release tag alpha|beta|rc`, `release plan --pre ...`, `release start --version X.Y.Z-<suffix>`, and
+`release package` with a pre-release version exit `1`, name the setting, and tag or package nothing; release with
+`sforge release start --version X.Y.Z` instead. `release plan` without `--pre` still recommends the next version.
+Without the key, pre-releases work as before. The sforge plugin sets it: a pre-release tag leaves
+`.claude-plugin/plugin.json` unchanged, so Claude Code would keep the installed plugin at the old version.

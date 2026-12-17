@@ -19,6 +19,9 @@ public static partial class ReleaseService
     [GeneratedRegex(@"^\d+\.\d+\.\d+$")]
     private static partial Regex VersionPattern();
 
+    [GeneratedRegex(@"^\d+\.\d+\.\d+-.+$")]
+    private static partial Regex PreReleaseVersion();
+
     [GeneratedRegex(@"^(release|hotfix)/v(\d+\.\d+\.\d+)$")]
     private static partial Regex ReleaseBranch();
 
@@ -34,6 +37,12 @@ public static partial class ReleaseService
         }
 
         var root = location.MainRoot;
+        var config = SforgeConfig.Locate(location);
+        if (version is not null && PreReleaseVersion().IsMatch(version.TrimStart('v')) && !config.AllowsPreReleases)
+        {
+            return Outcome.Error($"No release of {version}: {ReleasePlan.PreReleasesForbidden}");
+        }
+
         if (version is null || !VersionPattern().IsMatch(version.TrimStart('v')))
         {
             var plan = ReleasePlan.Run(root, null, DateOnly.FromDateTime(now.Date));
@@ -41,7 +50,6 @@ public static partial class ReleaseService
         }
 
         version = version.TrimStart('v');
-        var config = SforgeConfig.Locate(location);
         var git = new GitRunner(root);
         var branch = $"release/v{version}";
         var open = TaskService.FindWorkshops(root).FirstOrDefault(w => w.Branch.StartsWith("release/", StringComparison.Ordinal));
@@ -140,6 +148,11 @@ public static partial class ReleaseService
         }
 
         var config = SforgeConfig.Locate(location);
+        if (!config.AllowsPreReleases)
+        {
+            return Outcome.Error($"No {kind} tag: {ReleasePlan.PreReleasesForbidden}");
+        }
+
         var git = new GitRunner(location.MainRoot);
         string target;
         string version;
@@ -303,8 +316,11 @@ public static partial class ReleaseService
         var removed = git.TryRun("worktree", "remove", "--force", workshop.WorktreePath);
         if (!removed.Success)
         {
-            return Outcome.Ok($"{done}\nRemoving the workshop failed ({removed.StdErr.Trim()}). Close what uses the folder, delete it, then from {root} run:\n" +
-                $"  git worktree prune\n  git branch -D {branch}",
+            // release-finish-advice: with the archive written, a re-run of close finishes the clean-up with its safety check.
+            var advice = info is not null && id is not null
+                ? TaskService.RerunAdvice(root, "close", id)
+                : $"Close what uses the folder, delete it, then from {root} run:\n  git worktree prune\n  git branch -D {branch}";
+            return Outcome.Ok($"{done}\nRemoving the workshop failed ({removed.StdErr.Trim()}). {advice}",
                 new { tag, steps });
         }
 
