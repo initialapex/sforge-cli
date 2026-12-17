@@ -30,6 +30,7 @@ public static partial class TaskArchive
     public const string WorkspaceFile = "workspace.md";
     public const string MeetingsFolder = "meetings";
     public const string ScratchFolder = "scratch";
+    public const string EvidenceFolder = "evidence";
 
     private const string ScratchPrefix = ".sforge/scratch/";
 
@@ -117,7 +118,7 @@ public static partial class TaskArchive
     /// The req file. A frontmatter that is not closed makes the whole text the body, so its sections still reach the
     /// archive, which must be written anyway.
     /// </summary>
-    private static ReqFile ParseReq(string req)
+    internal static ReqFile ParseReq(string req)
     {
         try
         {
