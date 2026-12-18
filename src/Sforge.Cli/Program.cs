@@ -60,7 +60,7 @@ public static class Program
                 if (!_skipped)
                 {
                     _skipped = true;
-                    while (inner.Peek() == '﻿')
+                    while (inner.Peek() == '\uFEFF')
                     {
                         inner.Read();
                     }
