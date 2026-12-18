@@ -27,12 +27,67 @@ public static class Program
         Console.OutputEncoding = new UTF8Encoding(false);
         try
         {
-            return Run(args, Console.In, Console.Out, Console.Error, Environment.CurrentDirectory);
+            return Run(args, StandardInput(Console.OpenStandardInput()), Console.Out, Console.Error, Environment.CurrentDirectory);
         }
         catch (Exception ex)
         {
             Console.Error.WriteLine($"sforge: {ex.Message}");
             return ExitCodes.Error;
+        }
+    }
+
+    /// <summary>
+    /// Standard input as UTF-8 whatever the console code page is, with the leading byte order marks dropped
+    /// (a UTF-16 mark is still honored). Console.In would decode with the console input code page and keep
+    /// U+FEFF in the text.
+    /// </summary>
+    public static TextReader StandardInput(Stream stream) =>
+        new LeadingMarksSkipped(new StreamReader(stream, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: true));
+
+    /// <summary>
+    /// Drops every U+FEFF at the start: PowerShell 5.1 with a UTF-8 $OutputEncoding pipes EF BB BF twice, and
+    /// StreamReader consumes only the first. Skipped on the first read, so a command that never reads standard
+    /// input never waits on it.
+    /// </summary>
+    private sealed class LeadingMarksSkipped(TextReader inner) : TextReader
+    {
+        private bool _skipped;
+
+        private TextReader Inner
+        {
+            get
+            {
+                if (!_skipped)
+                {
+                    _skipped = true;
+                    while (inner.Peek() == '\uFEFF')
+                    {
+                        inner.Read();
+                    }
+                }
+
+                return inner;
+            }
+        }
+
+        public override int Peek() => Inner.Peek();
+
+        public override int Read() => Inner.Read();
+
+        public override int Read(char[] buffer, int index, int count) => Inner.Read(buffer, index, count);
+
+        public override string? ReadLine() => Inner.ReadLine();
+
+        public override string ReadToEnd() => Inner.ReadToEnd();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                inner.Dispose();
+            }
+
+            base.Dispose(disposing);
         }
     }
 
@@ -202,6 +257,11 @@ public static class Program
                 return RunHook(parsed, stdin, stdout, stderr, cwd);
             case "thread":
                 return RunThread(parsed, stdin, cwd, stdout, stderr);
+            case "review":
+                return parsed.Positional.ElementAtOrDefault(1) == "reply" && parsed.Positional.Count >= 4
+                    ? Write(ReviewReplies.Reply(cwd, parsed.Positional[2],
+                        parsed.Positional[3] == "-" ? stdin.ReadToEnd() : parsed.Positional[3]), parsed, stdout, stderr)
+                    : UsageError(stderr, ReviewUsage);
             case "role":
                 return parsed.Positional.ElementAtOrDefault(1) == "list"
                     ? Write(RoleCommands.List(cwd), parsed, stdout, stderr)
@@ -227,6 +287,8 @@ public static class Program
 
     private const string ProgressUsage =
         "Usage: sforge progress init | show | set <step id> <done|doing|todo|na> [--note \"...\"] | add \"<text>\" [--after <step id>]";
+
+    private const string ReviewUsage = "Usage: sforge review reply <comment id> \"<text>\" | -";
 
     private const string ThreadUsage =
         "Usage: sforge thread open --topic \"<topic>\" [--slug <name>] [--with <role,role>] [--yes]\n" +
@@ -636,6 +698,8 @@ public static class Program
                                                            Record a correction (kept on this machine only)
           lessons list [--task <id>]                       This repository's corrections by kind; repeated kinds marked
           lessons export --to <folder> [--dry-run]         Write the lessons about sforge itself, without project details
+          review reply <comment id> "<text>" | -           Answer a sent comment of the app's spec review
+                                                           (- reads the text from standard input)
           check pr                                         Check that the PR may open
           pr body                                          Draft the PR description into .sforge/pr-body.md
           pr submodules                                    List the changed submodules and their target branches
