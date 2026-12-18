@@ -483,8 +483,11 @@ public static partial class TaskService
         var released = workshop.Branch.StartsWith("release/", StringComparison.Ordinal) || workshop.Branch.StartsWith("hotfix/", StringComparison.Ordinal);
         var status = study ? ArchiveStatus.Reported : released ? ArchiveStatus.Released : ArchiveStatus.Merged;
         var lookup = study ? null : pullRequest ?? (config.Platform == "github" ? Release.GitHubPullRequests.MergedUrl : null);
-        var archive = TaskArchive.Write(mainRoot!, config, workshop, status, null,
-            TaskArchive.PullRequestOf(lookup, mainRoot!, workshop.Branch), DateTimeOffset.Now);
+        var pullRequestUrl = TaskArchive.PullRequestOf(lookup, mainRoot!, workshop.Branch);
+
+        // issue-close: the linked issue is read from the req file now, before the worktree that holds it is removed.
+        var issueUrl = study ? null : ReqFile.Load(new Workshop(workshop.Path).ReqPath).Get(Issues.IssueCommands.ReqKey);
+        var archive = TaskArchive.Write(mainRoot!, config, workshop, status, null, pullRequestUrl, DateTimeOffset.Now);
         if (archive.ExitCode != ExitCodes.Ok)
         {
             return archive;
@@ -496,7 +499,12 @@ public static partial class TaskService
             return failed;
         }
 
-        return Outcome.Ok($"Closed {workshop.Id}: removed {workshop.Path} and the branch {workshop.Branch}. {archive.Message}",
+        // A task merged into develop is not closed by its Closes #N line on GitHub, so close closes the issue; a failure
+        // never fails the close, it is only reported.
+        var issueNote = string.IsNullOrWhiteSpace(issueUrl)
+            ? string.Empty
+            : " " + Issues.IssueCommands.CloseLinked(mainRoot!, issueUrl, pullRequestUrl, workshop.Branch, tracker ?? new Meeting.ProcessRunner());
+        return Outcome.Ok($"Closed {workshop.Id}: removed {workshop.Path} and the branch {workshop.Branch}. {archive.Message}{issueNote}",
             new { id = workshop.Id, branch = workshop.Branch, archive = archive.Data });
     }
 

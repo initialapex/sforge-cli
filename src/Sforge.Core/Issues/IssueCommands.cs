@@ -116,6 +116,56 @@ public static class IssueCommands
         return (issue, failed, open.MainRoot);
     }
 
+    /// <summary>
+    /// issue-close: closes the issue a merged task linked, with a comment that names the merged
+    /// <paramref name="pullRequest"/>; an issue that is already closed is left alone. Never fails: the answer is a
+    /// sentence for the close message.
+    /// </summary>
+    internal static string CloseLinked(string mainRoot, string issueUrl, string? pullRequest, string branch, IProcessRunner tracker)
+    {
+        if (IssueNumber.FromUrl(issueUrl) is not { } number)
+        {
+            return $"The linked issue {issueUrl} has no number at its end, so it was not closed.";
+        }
+
+        var (open, error) = IssueTracker.Open(mainRoot, tracker);
+        if (open is null)
+        {
+            return NotClosed(number, error!.Message);
+        }
+
+        var state = open.Run($"Reading issue #{number}", open.Cli.ViewState(number));
+        if (state.Error is { } failed)
+        {
+            return NotClosed(number, failed);
+        }
+
+        try
+        {
+            if (IssueCli.StateOf(state.Output) == "closed")
+            {
+                return $"Issue #{number} was already closed.";
+            }
+        }
+        catch (Exception exception) when (exception is System.Text.Json.JsonException or InvalidOperationException or FormatException)
+        {
+            return NotClosed(number, $"{open.Cli.Tool.Name} answered with a state that sforge does not understand ({exception.Message}).");
+        }
+
+        var comment = pullRequest is null ? $"Merged: {branch}." : $"Merged in {pullRequest}";
+        foreach (var call in open.Cli.Close(number, comment))
+        {
+            if (open.Run($"Closing issue #{number}", call).Error is { } closeFailed)
+            {
+                return NotClosed(number, closeFailed);
+            }
+        }
+
+        return $"Closed issue #{number}.";
+
+        static string NotClosed(int number, string why) => $"Issue #{number} was not closed: {why}";
+    }
+
     /// <summary>The issue URLs that unfinished workshops link, with the workshop id (issue-task-link).</summary>
     private static Dictionary<string, string> LinkedWorkshops(string mainRoot)
     {
