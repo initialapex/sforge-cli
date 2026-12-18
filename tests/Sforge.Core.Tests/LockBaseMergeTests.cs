@@ -199,6 +199,24 @@ public sealed class LockBaseMergeTests : IDisposable
 
     [Fact]
     [Trait("AC", "lock.base-merge-changes")]
+    public void TheMergeCommitHook_AcceptsABaseChangeOfASharedHelperThatNoTaggedTestThereUses()
+    {
+        // On the base, the add test stops using the fake and an untagged commit then changes the fake.
+        Write(_other, "tests/Calc.Tests/AddTests.cs", AddTests.Replace(" + new FakeClock().Later - 2", string.Empty));
+        Write(_other, "tests/Calc.Tests/FakeClock.cs", FakeClockV2.Replace("Later => 2", "Later => 2;\n\n    public int Earlier => 0"));
+        _other.Run("add", ".");
+        _other.Run("commit", "-q", "-m", "refactor(test): simplify the add test and extend the fake clock");
+        _other.Run("push", "-q", "origin", "develop");
+        _git.Run("fetch", "-q", "origin");
+        _git.Run("merge", "-q", "--no-commit", "--no-ff", "origin/develop");
+
+        var outcome = Check(LockCheckMode.Staged);
+
+        Assert.True(outcome.ExitCode == ExitCodes.Ok, outcome.Message);
+    }
+
+    [Fact]
+    [Trait("AC", "lock.base-merge-changes")]
     public void AMergeThatChangesALockedItemBeyondBothSides_FailsTheCheck()
     {
         _git.Run("merge", "-q", "--no-commit", "--no-ff", "origin/develop");
