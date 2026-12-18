@@ -107,6 +107,17 @@ public static partial class TaskService
             return Outcome.Error($"The folder {worktreePath} already exists.");
         }
 
+        // issue-to-task: the issue is read before anything is created, so a missing one leaves no branch or worktree.
+        Issues.TrackerIssue? issue = null;
+        if (options.Issue is not null)
+        {
+            (issue, var issueError, _) = Issues.IssueCommands.Read(root, options.Issue, options.Tracker ?? new Meeting.ProcessRunner());
+            if (issue is null)
+            {
+                return issueError!;
+            }
+        }
+
         var (baseRef, baseError) = type == TaskType.Hotfix ? LatestReleaseTag(git, config) : ResolveBase(git, config);
         if (baseRef is null)
         {
@@ -131,17 +142,20 @@ public static partial class TaskService
 
         // The folder ignores itself, so it stays out of git even before .gitignore is committed (T3-b).
         File.WriteAllText(Path.Combine(workshop.LocalFolder, ".gitignore"), "*\n");
-        var title = string.IsNullOrWhiteSpace(options.Title) ? options.Name : options.Title.Trim();
-        File.WriteAllText(workshop.ReqPath, ReqFile.CreateSkeleton(id, type, title, branch, baseRef, options.Now, at));
+        var title = !string.IsNullOrWhiteSpace(options.Title) ? options.Title.Trim()
+            : !string.IsNullOrWhiteSpace(issue?.Title) ? issue.Title.Trim()
+            : options.Name;
+        File.WriteAllText(workshop.ReqPath, ReqFile.CreateSkeleton(id, type, title, branch, baseRef, options.Now, at, issue?.Url));
 
         // The playbook goes into Progress verbatim (T3-e); without the plugin folder, the skill runs progress init later.
         var progress = options.PluginRoot is null ? null : WorkshopCommands.InitProgress(workshop, options.PluginRoot);
         var progressNote = progress is { ExitCode: ExitCodes.Ok } ? $" {progress.Message}" : " Progress is empty: run sforge progress init.";
+        var issueNote = issue is null ? string.Empty : $" Linked issue #{issue.Number}.";
 
         return Outcome.Ok(
-            $"Started {id.Value}: branch {branch} {StartPoint(options.At, baseRef, at)}, worktree {worktreePath}.{progressNote}",
+            $"Started {id.Value}: branch {branch} {StartPoint(options.At, baseRef, at)}, worktree {worktreePath}.{issueNote}{progressNote}",
             new { id = id.Value, type = type.ToKey(), branch, baseRef, worktree = worktreePath, req = workshop.ReqPath,
-                  progress = progress?.ExitCode == ExitCodes.Ok, at });
+                  progress = progress?.ExitCode == ExitCodes.Ok, at, issue = issue?.Url });
     }
 
     /// <summary>Where a workshop starts, for the start message: the base, or the ref and commit a study starts at.</summary>
