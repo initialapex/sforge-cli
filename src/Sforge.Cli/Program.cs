@@ -27,12 +27,67 @@ public static class Program
         Console.OutputEncoding = new UTF8Encoding(false);
         try
         {
-            return Run(args, Console.In, Console.Out, Console.Error, Environment.CurrentDirectory);
+            return Run(args, StandardInput(Console.OpenStandardInput()), Console.Out, Console.Error, Environment.CurrentDirectory);
         }
         catch (Exception ex)
         {
             Console.Error.WriteLine($"sforge: {ex.Message}");
             return ExitCodes.Error;
+        }
+    }
+
+    /// <summary>
+    /// Standard input as UTF-8 whatever the console code page is, with the leading byte order marks dropped
+    /// (a UTF-16 mark is still honored). Console.In would decode with the console input code page and keep
+    /// U+FEFF in the text.
+    /// </summary>
+    public static TextReader StandardInput(Stream stream) =>
+        new LeadingMarksSkipped(new StreamReader(stream, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: true));
+
+    /// <summary>
+    /// Drops every U+FEFF at the start: PowerShell 5.1 with a UTF-8 $OutputEncoding pipes EF BB BF twice, and
+    /// StreamReader consumes only the first. Skipped on the first read, so a command that never reads standard
+    /// input never waits on it.
+    /// </summary>
+    private sealed class LeadingMarksSkipped(TextReader inner) : TextReader
+    {
+        private bool _skipped;
+
+        private TextReader Inner
+        {
+            get
+            {
+                if (!_skipped)
+                {
+                    _skipped = true;
+                    while (inner.Peek() == '﻿')
+                    {
+                        inner.Read();
+                    }
+                }
+
+                return inner;
+            }
+        }
+
+        public override int Peek() => Inner.Peek();
+
+        public override int Read() => Inner.Read();
+
+        public override int Read(char[] buffer, int index, int count) => Inner.Read(buffer, index, count);
+
+        public override string? ReadLine() => Inner.ReadLine();
+
+        public override string ReadToEnd() => Inner.ReadToEnd();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                inner.Dispose();
+            }
+
+            base.Dispose(disposing);
         }
     }
 
