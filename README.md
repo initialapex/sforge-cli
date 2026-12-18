@@ -83,7 +83,7 @@ Without the key, pre-releases work as before. The sforge plugin sets it: a pre-r
 ### The developer's language: `"developerLanguage"`
 
 A repository whose `.sforge.json` sets `"developerLanguage"`, for example `"zh-TW"`, gets one more core rule from the
-SessionStart hook (`sforge claude session-start`), on every start, resume, clear, and compaction: replies, questions
+SessionStart hook (`sforge hook claude session-start`), on every start, resume, clear, and compaction: replies, questions
 (AskUserQuestion questions and options included), reports, and the prose of Goal, Decisions, and Acceptance in the req
 file are in that language; ids, field names, AutomationIds, and code names stay English; code, comments, commits, PRs,
 and the feature map follow the repository's rules. The value goes into the rule as written, so any name works; a BCP 47
