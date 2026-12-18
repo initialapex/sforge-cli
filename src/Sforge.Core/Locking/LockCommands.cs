@@ -68,7 +68,13 @@ public static class LockCommands
         };
         var testPaths = SforgeConfig.Locate(location).TestPaths;
         var items = LockService.BaselineItems(git, baseline, testPaths);
-        var violations = LockService.Compare(items, LockService.Snapshot(git, source, baseline.CaseIds, testPaths), allowed);
+        var current = LockService.Snapshot(git, source, baseline.CaseIds, testPaths);
+        if (mode != LockCheckMode.Head)
+        {
+            LockService.RebaselinePendingMerge(git, items, current, baseline.CaseIds, testPaths);
+        }
+
+        var violations = LockService.Compare(items, current, allowed);
         return violations.Count == 0
             ? Outcome.Ok(UnchangedMessage(items.Count, baseline),
                 new { locked = items.Count, target = baseline.TargetSha, unlocks = baseline.Unlocks.Count })
@@ -164,7 +170,9 @@ public static class LockCommands
 
             var current = LockService.Snapshot(git, new FileSource.WorkingTree(), baseline.CaseIds, testPaths,
                 new Dictionary<string, string?> { [relative] = after });
-            var violations = LockService.Compare(LockService.BaselineItems(git, baseline, testPaths), current, [])
+            var items = LockService.BaselineItems(git, baseline, testPaths);
+            LockService.RebaselinePendingMerge(git, items, current, baseline.CaseIds, testPaths);
+            var violations = LockService.Compare(items, current, [])
                 .Where(v => v.Key == relative || v.Key.StartsWith(relative + "::", StringComparison.Ordinal))
                 .ToList();
             if (violations.Count == 0)

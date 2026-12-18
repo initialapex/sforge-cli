@@ -6,12 +6,16 @@ namespace Sforge.Core.Locking;
 /// <summary>A locked item that differs from its baseline.</summary>
 public sealed record LockViolation(string Key, LockKind Kind, string? CaseId, string Change);
 
-/// <summary>A commit with the <c>Sforge-Target</c> trailer, its case ids, and the unlocks agreed after it.</summary>
+/// <summary>
+/// A commit with the <c>Sforge-Target</c> trailer, its case ids, the unlocks agreed after it, and the first-parent
+/// commits after it (oldest first) with the merged side of each merge commit.
+/// </summary>
 public sealed record LockBaseline(
     string TargetSha,
     string TaskId,
     IReadOnlyList<string> CaseIds,
-    IReadOnlyList<(string Sha, string Name, string Reason)> Unlocks);
+    IReadOnlyList<(string Sha, string Name, string Reason)> Unlocks,
+    IReadOnlyList<(string Sha, string FirstParent, string? MergedSide)> Commits);
 
 /// <summary>
 /// Test locking (P-04, T3-f). The baseline is the commit with the <c>Sforge-Target</c> trailer on the
@@ -33,27 +37,32 @@ public static partial class LockService
     [GeneratedRegex(@"^Sforge-Unlock:\s*([^;\n]+?)\s*;\s*(.+?)\s*$", RegexOptions.Multiline)]
     private static partial Regex UnlockLine();
 
-    /// <summary>Finds the newest target commit in <c>base..HEAD</c> and the unlocks after it; null when there is none.</summary>
+    /// <summary>
+    /// Finds the newest target commit on the first-parent line of <c>base..HEAD</c> and the unlocks after it; null when
+    /// there is none. Only the task branch's own line counts: commits a merge brings in (another task's target or
+    /// unlocks) do not.
+    /// </summary>
     public static LockBaseline? FindBaseline(GitRunner git, string baseRef)
     {
         var range = git.TryRun("merge-base", baseRef, "HEAD") is { Success: true } mb ? $"{mb.Output}..HEAD" : "HEAD";
-        var log = git.TryRun("log", "--format=%H%x1f%B%x1e", range);
+        var log = git.TryRun("log", "--first-parent", "--format=%H%x1f%P%x1f%B%x1e", range);
         if (!log.Success)
         {
             return null;
         }
 
-        // Newest first: collect unlocks until the newest target commit.
+        // Newest first: collect unlocks and commits until the newest target commit.
         var unlocks = new List<(string, string, string)>();
+        var commits = new List<(string, string, string?)>();
         foreach (var record in log.StdOut.Split('\x1e', StringSplitOptions.RemoveEmptyEntries))
         {
-            var parts = record.Trim('\n', '\r').Split('\x1f', 2);
-            if (parts.Length < 2)
+            var parts = record.Trim('\n', '\r').Split('\x1f', 3);
+            if (parts.Length < 3)
             {
                 continue;
             }
 
-            var (sha, body) = (parts[0].Trim(), parts[1]);
+            var (sha, parents, body) = (parts[0].Trim(), parts[1].Split(' ', StringSplitOptions.RemoveEmptyEntries), parts[2]);
             foreach (Match unlock in UnlockLine().Matches(body))
             {
                 unlocks.Add((sha, unlock.Groups[1].Value.Trim(), unlock.Groups[2].Value.Trim()));
@@ -63,9 +72,12 @@ public static partial class LockService
             if (target.Success)
             {
                 unlocks.Reverse();
+                commits.Reverse();
                 var cases = CaseLine().Matches(body).Select(m => m.Groups[1].Value).ToList();
-                return new LockBaseline(sha, target.Groups[1].Value, cases, unlocks);
+                return new LockBaseline(sha, target.Groups[1].Value, cases, unlocks, commits);
             }
+
+            commits.Add((sha, parents.FirstOrDefault() ?? string.Empty, parents.Length > 1 ? parents[1] : null));
         }
 
         return null;
@@ -81,19 +93,34 @@ public static partial class LockService
             .Select(m => (m.Groups[1].Value.Trim(), m.Groups[2].Value.Trim()))
             .ToList();
 
-    /// <summary>The locked items at the baseline: the target commit, with agreed unlocks re-baselined.</summary>
+    /// <summary>
+    /// The locked items at the baseline: the target commit, then each later first-parent commit in order, a merge
+    /// re-baselining what it took from the merged side (<see cref="RebaselineMerge"/>) before the commit's agreed unlocks.
+    /// </summary>
     public static Dictionary<string, LockedItem> BaselineItems(GitRunner git, LockBaseline baseline, IReadOnlyList<string>? testPaths)
     {
         var caseIds = baseline.CaseIds;
         var items = Snapshot(git, new FileSource.Commit(baseline.TargetSha), caseIds, testPaths).ToDictionary(i => i.Key, StringComparer.Ordinal);
-        foreach (var group in baseline.Unlocks.GroupBy(u => u.Sha))
+        foreach (var (sha, firstParent, mergedSide) in baseline.Commits)
         {
-            var later = Snapshot(git, new FileSource.Commit(group.Key), caseIds, testPaths).ToDictionary(i => i.Key, StringComparer.Ordinal);
-            foreach (var (_, name, _) in group)
+            var names = baseline.Unlocks.Where(u => u.Sha == sha).Select(u => u.Name).ToList();
+            if (mergedSide is null && names.Count == 0)
+            {
+                continue;
+            }
+
+            var later = Snapshot(git, new FileSource.Commit(sha), caseIds, testPaths);
+            if (mergedSide is not null)
+            {
+                RebaselineMerge(git, items, later, firstParent, mergedSide, caseIds, testPaths);
+            }
+
+            var laterByKey = later.ToDictionary(i => i.Key, StringComparer.Ordinal);
+            foreach (var name in names)
             {
                 foreach (var key in items.Keys.Where(k => Matches(items[k], name)).ToList())
                 {
-                    if (later.TryGetValue(key, out var updated))
+                    if (laterByKey.TryGetValue(key, out var updated))
                     {
                         items[key] = updated;
                     }
@@ -106,6 +133,50 @@ public static partial class LockService
         }
 
         return items;
+    }
+
+    /// <summary>
+    /// Applies a merge that is not committed yet (<c>MERGE_HEAD</c>: the commit-msg hook of a merge, or an unfinished
+    /// <c>git merge --no-commit</c>) to <paramref name="items"/>, with HEAD as the first parent and
+    /// <paramref name="current"/> (the staged or working state) as the merge result.
+    /// </summary>
+    public static void RebaselinePendingMerge(GitRunner git, Dictionary<string, LockedItem> items, IReadOnlyCollection<LockedItem> current,
+        IReadOnlyCollection<string> caseIds, IReadOnlyList<string>? testPaths)
+    {
+        if (git.TryRun("rev-parse", "-q", "--verify", "MERGE_HEAD") is { Success: true } mergeHead)
+        {
+            RebaselineMerge(git, items, current, "HEAD", mergeHead.Output, caseIds, testPaths);
+        }
+    }
+
+    /// <summary>
+    /// What a merge takes unchanged from the merged side was reviewed there and is not this task's edit: an item whose
+    /// value in <paramref name="result"/> equals the merged side and differs from the first parent takes the result as
+    /// its baseline (dropped when the result no longer has it). A value that differs from both sides stays a violation.
+    /// </summary>
+    private static void RebaselineMerge(GitRunner git, Dictionary<string, LockedItem> items, IReadOnlyCollection<LockedItem> result,
+        string firstParent, string mergedSide, IReadOnlyCollection<string> caseIds, IReadOnlyList<string>? testPaths)
+    {
+        var now = result.ToDictionary(i => i.Key, StringComparer.Ordinal);
+        var first = Snapshot(git, new FileSource.Commit(firstParent), caseIds, testPaths).ToDictionary(i => i.Key, StringComparer.Ordinal);
+        var merged = Snapshot(git, new FileSource.Commit(mergedSide), caseIds, testPaths).ToDictionary(i => i.Key, StringComparer.Ordinal);
+        foreach (var key in items.Keys.ToList())
+        {
+            var value = now.GetValueOrDefault(key)?.Hash;
+            if (value != merged.GetValueOrDefault(key)?.Hash || value == first.GetValueOrDefault(key)?.Hash)
+            {
+                continue;
+            }
+
+            if (now.TryGetValue(key, out var updated))
+            {
+                items[key] = updated;
+            }
+            else
+            {
+                items.Remove(key);
+            }
+        }
     }
 
     /// <summary>Locked items computed from the test files of a source (<see cref="TestFiles"/>).</summary>
