@@ -6,17 +6,23 @@ namespace Sforge.Core.Locking;
 /// <summary>A locked item that differs from its baseline.</summary>
 public sealed record LockViolation(string Key, LockKind Kind, string? CaseId, string Change);
 
-/// <summary>A commit with the <c>Sforge-Target</c> trailer, its case ids, and the unlocks agreed after it.</summary>
+/// <summary>
+/// A commit with the <c>Sforge-Target</c> trailer, its case ids, the unlocks agreed after it, and the first-parent
+/// commits after it (oldest first) with the merged side of each merge commit.
+/// </summary>
 public sealed record LockBaseline(
     string TargetSha,
     string TaskId,
     IReadOnlyList<string> CaseIds,
-    IReadOnlyList<(string Sha, string Name, string Reason)> Unlocks);
+    IReadOnlyList<(string Sha, string Name, string Reason)> Unlocks,
+    IReadOnlyList<(string Sha, string FirstParent, string? MergedSide)> Commits);
 
 /// <summary>
 /// Test locking (P-04, T3-f). The baseline is the commit with the <c>Sforge-Target</c> trailer on the
-/// branch, found in git so CI needs no other file. A later commit with <c>Sforge-Unlock: &lt;name&gt;; &lt;reason&gt;</c>
-/// moves the baseline of that one item to that commit, after the developer agreed.
+/// branch's own first-parent line, found in git so CI needs no other file. A later commit on that line with
+/// <c>Sforge-Unlock: &lt;name&gt;; &lt;reason&gt;</c> moves the baseline of that one item to that commit, after the
+/// developer agreed. A merge of the base moves the baseline of the items that the base changed and the merge took
+/// unchanged; commits that a merge brings in (another task's target or unlocks) never count.
 /// </summary>
 public static partial class LockService
 {
@@ -33,27 +39,32 @@ public static partial class LockService
     [GeneratedRegex(@"^Sforge-Unlock:\s*([^;\n]+?)\s*;\s*(.+?)\s*$", RegexOptions.Multiline)]
     private static partial Regex UnlockLine();
 
-    /// <summary>Finds the newest target commit in <c>base..HEAD</c> and the unlocks after it; null when there is none.</summary>
+    /// <summary>
+    /// Finds the newest target commit on the first-parent line of <c>base..HEAD</c> and the unlocks after it; null when
+    /// there is none. Only the task branch's own line counts: commits a merge brings in (another task's target or
+    /// unlocks) do not.
+    /// </summary>
     public static LockBaseline? FindBaseline(GitRunner git, string baseRef)
     {
         var range = git.TryRun("merge-base", baseRef, "HEAD") is { Success: true } mb ? $"{mb.Output}..HEAD" : "HEAD";
-        var log = git.TryRun("log", "--format=%H%x1f%B%x1e", range);
+        var log = git.TryRun("log", "--first-parent", "--format=%H%x1f%P%x1f%B%x1e", range);
         if (!log.Success)
         {
             return null;
         }
 
-        // Newest first: collect unlocks until the newest target commit.
+        // Newest first: collect unlocks and commits until the newest target commit.
         var unlocks = new List<(string, string, string)>();
+        var commits = new List<(string, string, string?)>();
         foreach (var record in log.StdOut.Split('\x1e', StringSplitOptions.RemoveEmptyEntries))
         {
-            var parts = record.Trim('\n', '\r').Split('\x1f', 2);
-            if (parts.Length < 2)
+            var parts = record.Trim('\n', '\r').Split('\x1f', 3);
+            if (parts.Length < 3)
             {
                 continue;
             }
 
-            var (sha, body) = (parts[0].Trim(), parts[1]);
+            var (sha, parents, body) = (parts[0].Trim(), parts[1].Split(' ', StringSplitOptions.RemoveEmptyEntries), parts[2]);
             foreach (Match unlock in UnlockLine().Matches(body))
             {
                 unlocks.Add((sha, unlock.Groups[1].Value.Trim(), unlock.Groups[2].Value.Trim()));
@@ -63,9 +74,12 @@ public static partial class LockService
             if (target.Success)
             {
                 unlocks.Reverse();
+                commits.Reverse();
                 var cases = CaseLine().Matches(body).Select(m => m.Groups[1].Value).ToList();
-                return new LockBaseline(sha, target.Groups[1].Value, cases, unlocks);
+                return new LockBaseline(sha, target.Groups[1].Value, cases, unlocks, commits);
             }
+
+            commits.Add((sha, parents.FirstOrDefault() ?? string.Empty, parents.Length > 1 ? parents[1] : null));
         }
 
         return null;
@@ -81,19 +95,34 @@ public static partial class LockService
             .Select(m => (m.Groups[1].Value.Trim(), m.Groups[2].Value.Trim()))
             .ToList();
 
-    /// <summary>The locked items at the baseline: the target commit, with agreed unlocks re-baselined.</summary>
+    /// <summary>
+    /// The locked items at the baseline: the target commit, then each later first-parent commit in order, a merge
+    /// re-baselining what it took from the merged side (<see cref="RebaselineMerge"/>) before the commit's agreed unlocks.
+    /// </summary>
     public static Dictionary<string, LockedItem> BaselineItems(GitRunner git, LockBaseline baseline, IReadOnlyList<string>? testPaths)
     {
         var caseIds = baseline.CaseIds;
         var items = Snapshot(git, new FileSource.Commit(baseline.TargetSha), caseIds, testPaths).ToDictionary(i => i.Key, StringComparer.Ordinal);
-        foreach (var group in baseline.Unlocks.GroupBy(u => u.Sha))
+        foreach (var (sha, firstParent, mergedSide) in baseline.Commits)
         {
-            var later = Snapshot(git, new FileSource.Commit(group.Key), caseIds, testPaths).ToDictionary(i => i.Key, StringComparer.Ordinal);
-            foreach (var (_, name, _) in group)
+            var names = baseline.Unlocks.Where(u => u.Sha == sha).Select(u => u.Name).ToList();
+            if (mergedSide is null && names.Count == 0)
+            {
+                continue;
+            }
+
+            var later = Snapshot(git, new FileSource.Commit(sha), caseIds, testPaths);
+            if (mergedSide is not null)
+            {
+                RebaselineMerge(git, items, later, firstParent, mergedSide, testPaths);
+            }
+
+            var laterByKey = later.ToDictionary(i => i.Key, StringComparer.Ordinal);
+            foreach (var name in names)
             {
                 foreach (var key in items.Keys.Where(k => Matches(items[k], name)).ToList())
                 {
-                    if (later.TryGetValue(key, out var updated))
+                    if (laterByKey.TryGetValue(key, out var updated))
                     {
                         items[key] = updated;
                     }
@@ -106,6 +135,59 @@ public static partial class LockService
         }
 
         return items;
+    }
+
+    /// <summary>
+    /// Applies a merge that is not committed yet (<c>MERGE_HEAD</c>: the commit-msg hook of a merge, or an unfinished
+    /// <c>git merge --no-commit</c>) to <paramref name="items"/>, with HEAD as the first parent and
+    /// <paramref name="current"/> (the staged or working state) as the merge result.
+    /// </summary>
+    public static void RebaselinePendingMerge(GitRunner git, Dictionary<string, LockedItem> items, IReadOnlyCollection<LockedItem> current,
+        IReadOnlyList<string>? testPaths)
+    {
+        if (git.TryRun("rev-parse", "-q", "--verify", "MERGE_HEAD") is { Success: true } mergeHead)
+        {
+            RebaselineMerge(git, items, current, "HEAD", mergeHead.Output, testPaths);
+        }
+    }
+
+    /// <summary>
+    /// What a merge takes from a change of the merged side was reviewed there and is not this task's edit: an item that
+    /// the merged side changed since the merge base of the two sides, whose value in <paramref name="result"/> equals the
+    /// merged side and differs from the first parent, takes the result as its baseline (dropped when the merged side
+    /// removed it). An item absent on both the merge base and the merged side was not changed by the merged side, so a
+    /// merge that drops this task's own locked test stays a violation; so does a value that differs from the merged side.
+    /// All three commits are read by the item's key (<see cref="TestLocator.HashesByKey"/>), not through their tagged
+    /// tests, so a shared helper that no tagged test on the merged side uses still has its value there. Without a merge
+    /// base, the merge base counts as empty.
+    /// </summary>
+    private static void RebaselineMerge(GitRunner git, Dictionary<string, LockedItem> items, IReadOnlyCollection<LockedItem> result,
+        string firstParent, string mergedSide, IReadOnlyList<string>? testPaths)
+    {
+        var now = result.ToDictionary(i => i.Key, StringComparer.Ordinal);
+        var first = TestLocator.HashesByKey(TestFiles(git, new FileSource.Commit(firstParent), testPaths), items.Keys);
+        var merged = TestLocator.HashesByKey(TestFiles(git, new FileSource.Commit(mergedSide), testPaths), items.Keys);
+        var mergeBase = git.TryRun("merge-base", firstParent, mergedSide) is { Success: true } mb
+            ? TestLocator.HashesByKey(TestFiles(git, new FileSource.Commit(mb.Output), testPaths), items.Keys)
+            : [];
+        foreach (var key in items.Keys.ToList())
+        {
+            var value = now.GetValueOrDefault(key)?.Hash;
+            var mergedValue = merged.GetValueOrDefault(key);
+            if (mergedValue == mergeBase.GetValueOrDefault(key) || value != mergedValue || value == first.GetValueOrDefault(key))
+            {
+                continue;
+            }
+
+            if (now.TryGetValue(key, out var updated))
+            {
+                items[key] = updated;
+            }
+            else
+            {
+                items.Remove(key);
+            }
+        }
     }
 
     /// <summary>Locked items computed from the test files of a source (<see cref="TestFiles"/>).</summary>

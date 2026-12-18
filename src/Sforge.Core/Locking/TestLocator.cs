@@ -159,6 +159,53 @@ public static partial class TestLocator
         return items.Values.OrderBy(i => i.Key, StringComparer.Ordinal).ToList();
     }
 
+    /// <summary>
+    /// The hash of each given item key in the files, found by the key itself instead of through the tagged tests: a C#
+    /// <c>path::Type.Member</c> declaration, a C <c>path::function</c> or whole C file, or a data file by its path. The
+    /// hashes are the ones <see cref="Locate"/> computes; a key that is not found is absent from the result. With
+    /// several declarations of one name (overloads), the first one counts.
+    /// </summary>
+    public static Dictionary<string, string> HashesByKey(IReadOnlyDictionary<string, string?> files, IEnumerable<string> keys)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var group in keys.GroupBy(k => k.Split("::", 2)[0], StringComparer.Ordinal))
+        {
+            var path = group.Key;
+            if (files.GetValueOrDefault(path) is not { } content)
+            {
+                continue;
+            }
+
+            var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (IsCSharp(path))
+            {
+                foreach (var node in CSharpSyntaxTree.ParseText(content).GetRoot().DescendantNodes().Where(IsNamedDeclaration))
+                {
+                    hashes.TryAdd($"{path}::{MemberName(node)}", HashNode(node));
+                }
+            }
+            else if (IsC(path))
+            {
+                hashes[path] = LockedItem.HashOf(NormalizeC(content));
+                foreach (var (name, body) in CFunctions(content))
+                {
+                    hashes.TryAdd($"{path}::{name}", LockedItem.HashOf(NormalizeC(body)));
+                }
+            }
+            else
+            {
+                hashes[path] = LockedItem.HashOf(LockedItem.NormalizeText(content));
+            }
+
+            foreach (var key in group.Where(hashes.ContainsKey))
+            {
+                result[key] = hashes[key];
+            }
+        }
+
+        return result;
+    }
+
     private static IEnumerable<(string CaseId, string Framework)> CaseIdsOf(MethodDeclarationSyntax method)
     {
         foreach (var attribute in method.AttributeLists.SelectMany(l => l.Attributes))

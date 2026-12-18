@@ -8,6 +8,7 @@
   "languages": [
     "csharp"
   ],
+  "developerLanguage": "zh-TW",
   "versionFiles": [],
   "changelog": "CHANGELOG.md"
 }

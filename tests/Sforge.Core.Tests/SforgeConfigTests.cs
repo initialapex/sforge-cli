@@ -46,4 +46,33 @@ public class SforgeConfigTests
         Assert.Contains(".sforge.json", error.Message, StringComparison.Ordinal);
         Assert.Contains("preReleases", error.Message, StringComparison.Ordinal);
     }
+
+    [Fact]
+    [Trait("AC", "config.developer-language")]
+    public void Parse_ReadsTheDeveloperLanguage()
+    {
+        var config = SforgeConfig.Parse("""{ "version": 1, "developerLanguage": "zh-TW" }""");
+
+        Assert.Equal("zh-TW", config.DeveloperLanguage);
+    }
+
+    [Fact]
+    [Trait("AC", "config.developer-language")]
+    public void Parse_WithoutTheKey_HasNoDeveloperLanguage()
+    {
+        var config = SforgeConfig.Parse("""{ "version": 1 }""");
+
+        Assert.Null(config.DeveloperLanguage);
+    }
+
+    [Theory]
+    [Trait("AC", "config.developer-language")]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void Parse_ABlankDeveloperLanguage_CountsAsNotSet(string value)
+    {
+        var config = SforgeConfig.Parse($$"""{ "version": 1, "developerLanguage": "{{value}}" }""");
+
+        Assert.Null(config.DeveloperLanguage);
+    }
 }
