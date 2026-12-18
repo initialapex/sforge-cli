@@ -141,7 +141,7 @@ public static partial class LockService
     /// <paramref name="current"/> (the staged or working state) as the merge result.
     /// </summary>
     public static void RebaselinePendingMerge(GitRunner git, Dictionary<string, LockedItem> items, IReadOnlyCollection<LockedItem> current,
-        IReadOnlyCollection<string> caseIds, IReadOnlyList<string>? testPaths)
+        IReadOnlyList<string>? testPaths)
     {
         if (git.TryRun("rev-parse", "-q", "--verify", "MERGE_HEAD") is { Success: true } mergeHead)
         {
@@ -150,11 +150,14 @@ public static partial class LockService
     }
 
     /// <summary>
-    /// What a merge takes unchanged from the merged side was reviewed there and is not this task's edit: an item whose
-    /// value in <paramref name="result"/> equals the merged side and differs from the first parent takes the result as
-    /// its baseline (dropped when the result no longer has it). A value that differs from both sides stays a violation.
-    /// Both sides are read by the item's key (<see cref="TestLocator.HashesByKey"/>), not through their tagged tests, so
-    /// a shared helper that no tagged test on the merged side uses still has its value there.
+    /// What a merge takes from a change of the merged side was reviewed there and is not this task's edit: an item that
+    /// the merged side changed since the merge base of the two sides, whose value in <paramref name="result"/> equals the
+    /// merged side and differs from the first parent, takes the result as its baseline (dropped when the merged side
+    /// removed it). An item absent on both the merge base and the merged side was not changed by the merged side, so a
+    /// merge that drops this task's own locked test stays a violation; so does a value that differs from the merged side.
+    /// All three commits are read by the item's key (<see cref="TestLocator.HashesByKey"/>), not through their tagged
+    /// tests, so a shared helper that no tagged test on the merged side uses still has its value there. Without a merge
+    /// base, the merge base counts as empty.
     /// </summary>
     private static void RebaselineMerge(GitRunner git, Dictionary<string, LockedItem> items, IReadOnlyCollection<LockedItem> result,
         string firstParent, string mergedSide, IReadOnlyList<string>? testPaths)
@@ -162,10 +165,14 @@ public static partial class LockService
         var now = result.ToDictionary(i => i.Key, StringComparer.Ordinal);
         var first = TestLocator.HashesByKey(TestFiles(git, new FileSource.Commit(firstParent), testPaths), items.Keys);
         var merged = TestLocator.HashesByKey(TestFiles(git, new FileSource.Commit(mergedSide), testPaths), items.Keys);
+        var mergeBase = git.TryRun("merge-base", firstParent, mergedSide) is { Success: true } mb
+            ? TestLocator.HashesByKey(TestFiles(git, new FileSource.Commit(mb.Output), testPaths), items.Keys)
+            : [];
         foreach (var key in items.Keys.ToList())
         {
             var value = now.GetValueOrDefault(key)?.Hash;
-            if (value != merged.GetValueOrDefault(key) || value == first.GetValueOrDefault(key))
+            var mergedValue = merged.GetValueOrDefault(key);
+            if (mergedValue == mergeBase.GetValueOrDefault(key) || value != mergedValue || value == first.GetValueOrDefault(key))
             {
                 continue;
             }

@@ -71,7 +71,7 @@ public static class LockCommands
         var current = LockService.Snapshot(git, source, baseline.CaseIds, testPaths);
         if (mode != LockCheckMode.Head)
         {
-            LockService.RebaselinePendingMerge(git, items, current, baseline.CaseIds, testPaths);
+            LockService.RebaselinePendingMerge(git, items, current, testPaths);
         }
 
         var violations = LockService.Compare(items, current, allowed);
@@ -171,7 +171,7 @@ public static class LockCommands
             var current = LockService.Snapshot(git, new FileSource.WorkingTree(), baseline.CaseIds, testPaths,
                 new Dictionary<string, string?> { [relative] = after });
             var items = LockService.BaselineItems(git, baseline, testPaths);
-            LockService.RebaselinePendingMerge(git, items, current, baseline.CaseIds, testPaths);
+            LockService.RebaselinePendingMerge(git, items, current, testPaths);
             var violations = LockService.Compare(items, current, [])
                 .Where(v => v.Key == relative || v.Key.StartsWith(relative + "::", StringComparison.Ordinal))
                 .ToList();
