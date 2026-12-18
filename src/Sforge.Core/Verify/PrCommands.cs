@@ -49,7 +49,8 @@ public static class PrCommands
 
     /// <summary>
     /// Writes <c>.sforge/pr-body.md</c>: Why and Verification from the req file, the results, and git;
-    /// What changed, Tradeoffs, and Blast Radius as marked gaps for the agent to fill.
+    /// What changed, Tradeoffs, and Blast Radius as marked gaps for the agent to fill. A rerun keeps filled
+    /// and hand-added sections (<see cref="PrBodyMerge"/>).
     /// </summary>
     public static Outcome Body(string directory)
     {
@@ -97,7 +98,7 @@ public static class PrCommands
         {
             var target = git.Run("log", "-1", "--format=%h %s", baseline.TargetSha).Output;
             body.Append(System.Globalization.CultureInfo.InvariantCulture, $"\nFailing tests first: `{target}`.\n");
-            var after = git.Run("log", "--format=%h %s", $"{baseline.TargetSha}..HEAD").Output;
+            var after = git.Run("log", "--first-parent", "--no-merges", "--format=%h %s", $"{baseline.TargetSha}..HEAD").Output;
             if (after.Length > 0)
             {
                 body.Append("Then:\n\n");
@@ -119,7 +120,8 @@ public static class PrCommands
 
         body.Append(System.Globalization.CultureInfo.InvariantCulture, $"\nTask: `{req.Id}`\n");
         var path = Path.Combine(workshop.LocalFolder, "pr-body.md");
-        File.WriteAllText(path, body.ToString());
+        // A rerun merges into the existing file instead of overwriting what was filled or added by hand.
+        File.WriteAllText(path, File.Exists(path) ? PrBodyMerge.Merge(File.ReadAllText(path), body.ToString()) : body.ToString());
         var title = $"{req.Type}: {req.Title}";
         return Outcome.Ok($"Wrote {path}. Fill the marked sections, then open the PR with title '{title}'"
             + (attachments.Count > 0 ? $" and attach: {string.Join(", ", attachments)}" : "."),
