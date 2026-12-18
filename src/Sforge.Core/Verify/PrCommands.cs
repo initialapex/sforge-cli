@@ -72,6 +72,12 @@ public static class PrCommands
                 $"- **{decision.Name}**: {decision.Field("decision")} ({decision.Field("by") ?? "developer"}: {decision.Field("why")})\n");
         }
 
+        // issue-to-task: a task started from an issue names it, so the PR links (and on merge closes) the issue.
+        if (Issues.IssueNumber.FromUrl(req.Get(Issues.IssueCommands.ReqKey)) is { } issue)
+        {
+            body.Append(System.Globalization.CultureInfo.InvariantCulture, $"\nCloses #{issue}\n");
+        }
+
         body.Append("\n## What changed\n\n<!-- sforge: fill in the behavior that changed, not a file list. -->\n\n");
         body.Append("## Tradeoffs\n\n<!-- sforge: rejected alternatives a reviewer would ask about; delete this section if none. -->\n\n");
         body.Append("## Blast Radius\n\n<!-- sforge: other features this could affect; delete this section if none. -->\n\n");
