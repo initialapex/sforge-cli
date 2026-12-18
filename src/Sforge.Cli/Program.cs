@@ -120,6 +120,14 @@ public static class Program
                 return parsed.Positional.Count < 2
                     ? UsageError(stderr, "close needs the task id: sforge close <id>")
                     : Write(TaskService.Close(cwd, parsed.Positional[1]), parsed, stdout, stderr);
+            case "archive":
+                return parsed.Positional.ElementAtOrDefault(1) switch
+                {
+                    "list" => Write(Sforge.Core.Archive.ArchiveCommands.List(cwd), parsed, stdout, stderr),
+                    "show" when parsed.Positional.Count >= 3 => Write(
+                        Sforge.Core.Archive.ArchiveCommands.Show(cwd, parsed.Positional[2]), parsed, stdout, stderr),
+                    _ => UsageError(stderr, "Usage: sforge archive list | show <id>"),
+                };
             case "state":
                 return RunState(parsed, cwd, stdout, stderr);
             case "phase":
@@ -609,6 +617,8 @@ public static class Program
           abandon <id> [--reason "..."] [--yes]            Delete a task that will not be merged (archived with a reason)
           close <id>                                       Archive a merged task (a study: one with no own commits
                                                            and a close summary in its report), then clean it up
+          archive list | show <id>                         The archived tasks, newest closed first, or one with its req file
+                                                           and verification results
           state set <idle|running|waiting>                 Set the agent state of this session in this workshop
           phase set <phase>                                Set the phase in the req file of this workshop
           check spec                                       Run the spec gate on this workshop's req file
