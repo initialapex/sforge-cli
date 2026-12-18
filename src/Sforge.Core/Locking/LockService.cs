@@ -19,8 +19,10 @@ public sealed record LockBaseline(
 
 /// <summary>
 /// Test locking (P-04, T3-f). The baseline is the commit with the <c>Sforge-Target</c> trailer on the
-/// branch, found in git so CI needs no other file. A later commit with <c>Sforge-Unlock: &lt;name&gt;; &lt;reason&gt;</c>
-/// moves the baseline of that one item to that commit, after the developer agreed.
+/// branch's own first-parent line, found in git so CI needs no other file. A later commit on that line with
+/// <c>Sforge-Unlock: &lt;name&gt;; &lt;reason&gt;</c> moves the baseline of that one item to that commit, after the
+/// developer agreed. A merge of the base moves the baseline of the items that the base changed and the merge took
+/// unchanged; commits that a merge brings in (another task's target or unlocks) never count.
 /// </summary>
 public static partial class LockService
 {
