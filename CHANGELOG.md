@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.5.0 (2026-12-18)
+
+### Features
+
+- keep only the first sentence of each playbook step (#27)
+- inject a developer-language rule from .sforge.json (#29)
+- add sforge review reply (#30)
+
+### Fixes
+
+- keep hand-filled sections and list only first-parent commits (#28)
+- walk only the task branch's first-parent line (#31)
+
 ## v0.4.0 (2026-12-18)
 
 ### Features
