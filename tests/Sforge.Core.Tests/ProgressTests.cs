@@ -52,13 +52,13 @@ public class ProgressTests
     }
 
     [Fact]
-    public void Playbook_IsCopiedVerbatimWithPhasesExpanded()
+    public void Playbook_IsCopiedWithPhasesExpanded()
     {
         var steps = ProgressList.FromPlaybook(Path.Combine(MakePlugin(), "skills", "forge", "playbooks", "feat.md"));
 
         Assert.Equal(["1", "1.1", "1.2", "2", "3", "3.1", "4"], steps.Select(s => s.Id));
         Assert.Equal("Read the code and the feature map.", steps.Single(s => s.Id == "2").Text);
-        Assert.Equal("Start the workshop: A hotfix also needs a version.", steps.Single(s => s.Id == "1.1").Text);
+        Assert.Equal("Start the workshop:", steps.Single(s => s.Id == "1.1").Text);
         Assert.Equal(1, steps.Single(s => s.Id == "3.1").Depth);
     }
 
