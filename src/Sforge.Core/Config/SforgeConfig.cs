@@ -34,6 +34,12 @@ public sealed class SforgeConfig
     public List<string> Languages { get; set; } = [];
 
     /// <summary>
+    /// developer-language: the language the agent uses with the developer (replies, questions, reports, and the
+    /// prose of the req file), for example <c>zh-TW</c>; the session rules name it as written. Empty or blank: no rule.
+    /// </summary>
+    public string? DeveloperLanguage { get; set; }
+
+    /// <summary>
     /// Command that runs the tests of one acceptance case, with <c>{case}</c> (the id) or <c>{case_c}</c>
     /// (the id as a C name). Empty: <c>dotnet test --filter</c> for C# tests; C tests then need this setting.
     /// </summary>
@@ -193,6 +199,11 @@ public sealed class SforgeConfig
         {
             throw new InvalidDataException(
                 $"{FileName} has version {config.Version}; this sforge understands up to {CurrentVersion}. Update sforge.");
+        }
+
+        if (string.IsNullOrWhiteSpace(config.DeveloperLanguage))
+        {
+            config.DeveloperLanguage = null;
         }
 
         return config;

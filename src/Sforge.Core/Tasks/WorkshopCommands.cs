@@ -18,7 +18,7 @@ public static class WorkshopCommands
         return workshop.IsWorkshop ? workshop : null;
     }
 
-    private static Outcome NotInWorkshop(string directory) =>
+    internal static Outcome NotInWorkshop(string directory) =>
         Outcome.Error($"{directory} is not inside a workshop. Run this in a task worktree (sforge list shows them).");
 
     public static Outcome SetPhase(string directory, string phase)
