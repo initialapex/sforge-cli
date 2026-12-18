@@ -66,7 +66,7 @@ public static partial class PlaybookLint
                 var steps = ProgressList.NumberedSteps(text).ToList();
                 foreach (var phase in new[] { Phases.Work, Phases.Report })
                 {
-                    var count = steps.Count(s => ProgressList.NamesPhase(s.Text, phase));
+                    var count = steps.Count(s => ProgressList.NamesPhase(s.FullText, phase));
                     if (count != 1)
                     {
                         problems.Add($"playbooks/{type.ToKey()}.md needs exactly one step that names phase `{phase}` (found {count}).");
