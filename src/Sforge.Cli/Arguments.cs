@@ -48,5 +48,8 @@ public sealed class Arguments
 
     public string? Option(string name) => _options.TryGetValue(name, out var value) ? value : null;
 
+    /// <summary>Every value of an option that may repeat, such as <c>--label a --label b</c>, in order.</summary>
+    public IReadOnlyList<string> Options(string name) => throw new NotImplementedException();
+
     public bool Flag(string name) => _flags.Contains(name);
 }

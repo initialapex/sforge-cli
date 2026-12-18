@@ -16,7 +16,9 @@ public sealed record StartOptions(
     string? HotfixVersion,
     DateTimeOffset Now,
     string? PluginRoot = null,
-    string? At = null);
+    string? At = null,
+    string? Issue = null,
+    Meeting.IProcessRunner? Tracker = null);
 
 /// <summary>One workshop as reported by <c>sforge list</c>.</summary>
 public sealed record WorkshopInfo(
@@ -438,7 +440,8 @@ public static partial class TaskService
     /// Archives a task that is merged into the base branch, then removes its worktree and branch (W-08b,
     /// archive-scope). <paramref name="pullRequest"/> finds the PR link; without it, gh on a github repository.
     /// </summary>
-    public static Outcome Close(string directory, string id, PullRequestUrlLookup? pullRequest = null, Meeting.IProcessRunner? claude = null)
+    public static Outcome Close(string directory, string id, PullRequestUrlLookup? pullRequest = null, Meeting.IProcessRunner? claude = null,
+        Meeting.IProcessRunner? tracker = null)
     {
         var found = FindOne(directory, id, out var mainRoot, out var workshop);
         if (found is not null)

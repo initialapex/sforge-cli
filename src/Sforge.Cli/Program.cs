@@ -1,4 +1,4 @@
-﻿using System.Reflection;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using Sforge.Core;
@@ -92,7 +92,14 @@ public static class Program
     }
 
     /// <summary>Runs one command; separated from <see cref="Main"/> so tests can call it.</summary>
-    public static int Run(string[] args, TextReader stdin, TextWriter stdout, TextWriter stderr, string cwd)
+    public static int Run(string[] args, TextReader stdin, TextWriter stdout, TextWriter stderr, string cwd) =>
+        Run(args, stdin, stdout, stderr, cwd, new ProcessRunner());
+
+    /// <summary>
+    /// Runs one command with <paramref name="tracker"/> as the runner of gh and glab for the issue tracker (issue,
+    /// start --issue, close); tests pass a fake.
+    /// </summary>
+    public static int Run(string[] args, TextReader stdin, TextWriter stdout, TextWriter stderr, string cwd, IProcessRunner tracker)
     {
         var parsed = Arguments.Parse(args);
         var command = parsed.Positional.FirstOrDefault();
@@ -149,7 +156,9 @@ public static class Program
                     parsed.Option("version"),
                     DateTimeOffset.Now,
                     WorkshopCommands.PluginRoot(parsed.Option("plugin")),
-                    parsed.Option("at"))), parsed, stdout, stderr);
+                    parsed.Option("at"),
+                    parsed.Option("issue"),
+                    tracker)), parsed, stdout, stderr);
             case "progress":
                 return parsed.Positional.ElementAtOrDefault(1) switch
                 {
@@ -174,7 +183,9 @@ public static class Program
             case "close":
                 return parsed.Positional.Count < 2
                     ? UsageError(stderr, "close needs the task id: sforge close <id>")
-                    : Write(TaskService.Close(cwd, parsed.Positional[1]), parsed, stdout, stderr);
+                    : Write(TaskService.Close(cwd, parsed.Positional[1], tracker: tracker), parsed, stdout, stderr);
+            case "issue":
+                throw new NotImplementedException();
             case "archive":
                 return parsed.Positional.ElementAtOrDefault(1) switch
                 {
