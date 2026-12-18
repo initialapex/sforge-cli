@@ -1,10 +1,13 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Sforge.Core.Config;
+using Sforge.Core.Git;
 using Sforge.Core.Meeting;
 using Sforge.Core.Tasks;
+using Sforge.Core.Verify;
 
 namespace Sforge.Core.Archive;
 
@@ -30,6 +33,7 @@ public static partial class TaskArchive
     public const string WorkspaceFile = "workspace.md";
     public const string MeetingsFolder = "meetings";
     public const string ScratchFolder = "scratch";
+    public const string EvidenceFolder = "evidence";
 
     private const string ScratchPrefix = ".sforge/scratch/";
 
@@ -90,6 +94,8 @@ public static partial class TaskArchive
                 File.Copy(report, Path.Combine(folder, ReportCheck.FileName), overwrite: true);
             }
 
+            CopyVerification(folder, task);
+
             var repo = Path.GetFileName(mainRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
             var reqFile = ParseReq(req);
             var threads = LoadThreads(task);
@@ -99,11 +105,113 @@ public static partial class TaskArchive
                 WorkspacePage(workshop, repo, status, reason, pullRequest, now, reqFile, meetings, decisions));
             return Outcome.Ok($"Archived {workshop.Id} in {folder}.", new { folder, meetings = meetings.Count });
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {
             return Outcome.Error($"Could not write the archive {folder}: {exception.Message} Nothing was deleted; " +
                 "fix the folder (or archiveRoot in .sforge.json) and run the command again.");
         }
+    }
+
+    /// <summary>
+    /// archived-evidence: copies the worktree's verify.json with the worktree HEAD as <c>head</c>, and the evidence it
+    /// names inside the worktree, rewritten to archive-relative paths (archive-copy-in-write). Other evidence keeps its
+    /// text (evidence-not-copied).
+    /// </summary>
+    private static void CopyVerification(string folder, Workshop task)
+    {
+        var path = VerifyResults.PathFor(task);
+        if (!File.Exists(path))
+        {
+            return;
+        }
+
+        var json = JsonNode.Parse(File.ReadAllText(path)) as JsonObject
+                   ?? throw new JsonException($"{path} does not hold a JSON object.");
+        json["head"] = Head(task.WorktreePath);
+        var archived = new Dictionary<string, string?>(StringComparer.Ordinal);
+        foreach (var result in (json["results"] as JsonArray ?? []).OfType<JsonObject>())
+        {
+            if (result["evidence"] is not JsonValue value || !value.TryGetValue<string>(out var evidence))
+            {
+                continue;
+            }
+
+            if (!archived.TryGetValue(evidence, out var relative))
+            {
+                relative = CopyEvidence(folder, task.WorktreePath, evidence);
+                archived[evidence] = relative;
+            }
+
+            if (relative is not null)
+            {
+                result["evidence"] = relative;
+            }
+        }
+
+        File.WriteAllText(Path.Combine(folder, VerifyResults.FileName), json.ToJsonString(Indented) + "\n");
+    }
+
+    private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
+
+    /// <summary>The HEAD of the worktree, or null when git cannot tell.</summary>
+    private static string? Head(string worktree)
+    {
+        try
+        {
+            var result = new GitRunner(worktree).TryRun("rev-parse", "HEAD");
+            return result.Success && result.Output.Length > 0 ? result.Output : null;
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Copies the file or folder that <paramref name="evidence"/> names inside the worktree to the archive's evidence
+    /// folder: <c>.sforge/evidence/&lt;rest&gt;</c> to <c>evidence/&lt;rest&gt;</c>, any other path to
+    /// <c>evidence/&lt;path&gt;</c>. Returns the archive-relative path, or null when nothing was copied.
+    /// </summary>
+    private static string? CopyEvidence(string folder, string worktree, string evidence)
+    {
+        var top = Path.GetFullPath(worktree).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        string source;
+        try
+        {
+            source = Path.GetFullPath(Path.IsPathRooted(evidence) ? evidence : Path.Combine(top, evidence));
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+
+        if (!source.StartsWith(top, StringComparison.OrdinalIgnoreCase) || !(File.Exists(source) || Directory.Exists(source)))
+        {
+            return null;
+        }
+
+        const string evidencePrefix = ".sforge/evidence/";
+        var relative = Path.GetRelativePath(top, source).Replace('\\', '/');
+        var rest = relative.StartsWith(evidencePrefix, StringComparison.OrdinalIgnoreCase) && relative.Length > evidencePrefix.Length
+            ? relative[evidencePrefix.Length..]
+            : relative;
+        var target = Path.Combine(folder, EvidenceFolder, rest);
+        if (File.Exists(source))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(source, target, overwrite: true);
+            return EvidenceFolder + "/" + rest;
+        }
+
+        Directory.CreateDirectory(target);
+        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+        {
+            var copy = Path.Combine(target, Path.GetRelativePath(source, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+            File.Copy(file, copy, overwrite: true);
+        }
+
+        return EvidenceFolder + "/" + rest;
     }
 
     private sealed record MeetingRow(ThreadInfo Info, int Messages);
@@ -117,7 +225,7 @@ public static partial class TaskArchive
     /// The req file. A frontmatter that is not closed makes the whole text the body, so its sections still reach the
     /// archive, which must be written anyway.
     /// </summary>
-    private static ReqFile ParseReq(string req)
+    internal static ReqFile ParseReq(string req)
     {
         try
         {
