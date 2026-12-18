@@ -16,9 +16,15 @@ public enum StepStatus
 public sealed record ProgressStep(string Id, int Depth, StepStatus Status, string Text, string? Note);
 
 /// <summary>
-/// The Progress section of a req file as a checklist (T0-4, T3-e). sforge copies the type's playbook
-/// into it verbatim, with each shared phase it runs expanded, so the agent cannot shorten or reorder
-/// the steps; the agent only changes a step's status through <c>sforge progress set</c>.
+/// One numbered step of a playbook or phase file: <see cref="FirstSentence"/> is what Progress keeps,
+/// <see cref="FullText"/> is the whole step with its continuation lines joined and fenced blocks skipped.
+/// </summary>
+internal sealed record PlaybookStep(string Number, string FirstSentence, string FullText);
+
+/// <summary>
+/// The Progress section of a req file as a checklist (T0-4, T3-e). sforge copies the first sentence of
+/// each step of the type's playbook into it, with each shared phase it runs expanded, so the agent cannot
+/// shorten or reorder the steps; the agent only changes a step's status through <c>sforge progress set</c>.
 /// </summary>
 public static partial class ProgressList
 {
@@ -33,6 +39,10 @@ public static partial class ProgressList
 
     [GeneratedRegex(@"[Pp]hase `([a-z-]+)`")]
     private static partial Regex PhaseName();
+
+    /// <summary>A nested list item: "- ", "* ", or a number and ". " at the start of a continuation line.</summary>
+    [GeneratedRegex(@"^(?:[-*]|\d+\.)\s")]
+    private static partial Regex NestedListItem();
 
     private const string NoteSeparator = " — ";
 
@@ -69,16 +79,16 @@ public static partial class ProgressList
     {
         var phasesFolder = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(playbookPath)!)!, "phases");
         var steps = new List<ProgressStep>();
-        foreach (var (number, text) in NumberedSteps(File.ReadAllText(playbookPath)))
+        foreach (var step in NumberedSteps(File.ReadAllText(playbookPath)))
         {
-            steps.Add(new ProgressStep(number, 0, StepStatus.Todo, text, null));
-            var phase = RunPhase().Match(text);
-            var phaseFile = phase.Success ? Path.Combine(phasesFolder, phase.Groups[1].Value + ".md") : null;
+            steps.Add(new ProgressStep(step.Number, 0, StepStatus.Todo, step.FirstSentence, null));
+            var phase = ExpandedPhase(step);
+            var phaseFile = phase is not null ? Path.Combine(phasesFolder, phase + ".md") : null;
             if (phaseFile is not null && File.Exists(phaseFile))
             {
-                foreach (var (sub, subText) in NumberedSteps(File.ReadAllText(phaseFile)))
+                foreach (var sub in NumberedSteps(File.ReadAllText(phaseFile)))
                 {
-                    steps.Add(new ProgressStep($"{number}.{sub}", 1, StepStatus.Todo, subText, null));
+                    steps.Add(new ProgressStep($"{step.Number}.{sub.Number}", 1, StepStatus.Todo, sub.FirstSentence, null));
                 }
             }
         }
@@ -86,17 +96,30 @@ public static partial class ProgressList
         return steps;
     }
 
-    /// <summary>Numbered top-level list items with their indented continuation lines joined.</summary>
-    internal static IEnumerable<(string Number, string Text)> NumberedSteps(string markdown)
+    /// <summary>The phase a step runs and Progress expands: the first <c>Run phase `x`</c> of its first sentence.</summary>
+    internal static string? ExpandedPhase(PlaybookStep step) => RunPhases(step.FirstSentence).FirstOrDefault();
+
+    /// <summary>Every phase that <paramref name="text"/> runs with <c>Run phase `x`</c>, in order.</summary>
+    internal static IEnumerable<string> RunPhases(string text) =>
+        RunPhase().Matches(text).Select(m => m.Groups[1].Value);
+
+    /// <summary>
+    /// Numbered top-level list items with their indented continuation lines joined. The lead text (up to
+    /// the first fenced block or nested list item) gives the step's first sentence.
+    /// </summary>
+    internal static IEnumerable<PlaybookStep> NumberedSteps(string markdown)
     {
         string? number = null;
         var text = new StringBuilder();
+        var lead = new StringBuilder();
+        var leadEnded = false;
         var inFence = false;
         foreach (var raw in markdown.Replace("\r\n", "\n").Split('\n'))
         {
             if (raw.TrimStart().StartsWith("```", StringComparison.Ordinal))
             {
                 inFence = !inFence;
+                leadEnded |= number is not null;
                 continue;
             }
 
@@ -110,28 +133,74 @@ public static partial class ProgressList
             {
                 if (number is not null)
                 {
-                    yield return (number, text.ToString().Trim());
+                    yield return Step(number, lead, text);
                 }
 
                 number = match.Groups[1].Value;
                 text.Clear().Append(match.Groups[2].Value);
+                lead.Clear().Append(match.Groups[2].Value);
+                leadEnded = false;
             }
             else if (number is not null && raw.StartsWith("   ", StringComparison.Ordinal) && raw.Trim().Length > 0)
             {
                 text.Append(' ').Append(raw.Trim());
+                leadEnded |= NestedListItem().IsMatch(raw.Trim());
+                if (!leadEnded)
+                {
+                    lead.Append(' ').Append(raw.Trim());
+                }
             }
             else if (number is not null && raw.Trim().Length > 0)
             {
                 // Any other non-indented text ends the step.
-                yield return (number, text.ToString().Trim());
+                yield return Step(number, lead, text);
                 number = null;
             }
         }
 
         if (number is not null)
         {
-            yield return (number, text.ToString().Trim());
+            yield return Step(number, lead, text);
         }
+
+        static PlaybookStep Step(string number, StringBuilder lead, StringBuilder text) =>
+            new(number, FirstSentence(lead.ToString().Trim()), text.ToString().Trim());
+    }
+
+    /// <summary>
+    /// <paramref name="lead"/> up to and including the first <c>.</c>, <c>!</c> or <c>?</c> that is followed
+    /// by whitespace or the end, not counting marks inside backticks or parentheses; the whole text without one.
+    /// </summary>
+    private static string FirstSentence(string lead)
+    {
+        var inCode = false;
+        var depth = 0;
+        for (var i = 0; i < lead.Length; i++)
+        {
+            var c = lead[i];
+            if (c == '`')
+            {
+                inCode = !inCode;
+            }
+            else if (inCode)
+            {
+                continue;
+            }
+            else if (c == '(')
+            {
+                depth++;
+            }
+            else if (c == ')')
+            {
+                depth = Math.Max(0, depth - 1);
+            }
+            else if (depth == 0 && c is ('.' or '!' or '?') && (i + 1 == lead.Length || char.IsWhiteSpace(lead[i + 1])))
+            {
+                return lead[..(i + 1)];
+            }
+        }
+
+        return lead;
     }
 
     public static string Render(IEnumerable<ProgressStep> steps)
