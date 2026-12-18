@@ -20,7 +20,10 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Sforge.Core\Sforge.Core.csproj" />
-    <ProjectReference Include="..\..\src\Sforge.Cli\Sforge.Cli.csproj" />
+    <!-- GitHookEndToEndTests runs the sforge.exe copied next to the tests. Sforge.Cli is self-contained for win-x64
+         in Release (for publishing), and a project reference copies its apphost but not the runtime, so the copy
+         could not start. Build the referenced CLI framework-dependent in every configuration. -->
+    <ProjectReference Include="..\..\src\Sforge.Cli\Sforge.Cli.csproj" AdditionalProperties="SelfContained=false;RuntimeIdentifier=" />
     <ProjectReference Include="..\..\src\Sforge.Ui\Sforge.Ui.csproj" />
   </ItemGroup>
 
