@@ -57,9 +57,12 @@ public sealed class ReqFile
     public string? Base => Get("base");
     public string? At => Get("at");
 
-    /// <summary>Builds the content of a new req file; <paramref name="at"/> is the start commit of a study.</summary>
+    /// <summary>
+    /// Builds the content of a new req file; <paramref name="at"/> is the start commit of a study, <paramref name="issue"/>
+    /// the URL of the tracker's issue the task works on (issue-to-task).
+    /// </summary>
     public static string CreateSkeleton(TaskId id, TaskType type, string title, string branch, string baseRef,
-        DateTimeOffset created, string? at = null)
+        DateTimeOffset created, string? at = null, string? issue = null)
     {
         var sb = new StringBuilder();
         sb.Append("---\n");
@@ -73,6 +76,11 @@ public sealed class ReqFile
         if (at is not null)
         {
             sb.Append(CultureInfo.InvariantCulture, $"at: {at}\n");
+        }
+
+        if (issue is not null)
+        {
+            sb.Append(CultureInfo.InvariantCulture, $"issue: {issue}\n");
         }
 
         sb.Append(CultureInfo.InvariantCulture, $"created: {created.ToString("yyyy-MM-ddTHH:mm:sszzz", CultureInfo.InvariantCulture)}\n");

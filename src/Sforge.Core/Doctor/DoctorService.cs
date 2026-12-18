@@ -299,35 +299,37 @@ public static partial class DoctorService
         {
             case "github":
             {
+                var gh = HostTool.GitHub;
                 var title = "GitHub login (gh)";
-                var facts = Facts(("platform", platform), ("host", host), ("tool", "gh"));
-                var result = tools.Run("gh", "auth", "status", "--hostname", host);
+                var facts = Facts(("platform", platform), ("host", host), ("tool", gh.Name));
+                var result = tools.Run(gh.Name, "auth", "status", "--hostname", host);
                 if (!result.Started)
                 {
-                    return new DoctorItem("host-login", Machine, Need, title, "gh is not installed or not on PATH.", why, [], facts,
-                        new DoctorFix(Terminal, null, "Install the GitHub CLI", ["winget install --id GitHub.cli -e"], null, null));
+                    return new DoctorItem("host-login", Machine, Need, title, gh.NotInstalled, why, [], facts,
+                        new DoctorFix(Terminal, null, $"Install the {gh.Product}", [gh.InstallCommand], null, null));
                 }
 
                 return result.ExitCode == 0
                     ? new DoctorItem("host-login", Machine, Ok, title, $"gh is logged in to {host}.", why, [], facts, null)
-                    : new DoctorItem("host-login", Machine, Need, title, $"gh is not logged in to {host}.", why, [], facts,
-                        new DoctorFix(Terminal, null, "Log in with gh", [$"gh auth login --hostname {host}"], null, null));
+                    : new DoctorItem("host-login", Machine, Need, title, gh.NotLoggedIn(host), why, [], facts,
+                        new DoctorFix(Terminal, null, "Log in with gh", [gh.LoginCommand(host)], null, null));
             }
             case "gitlab":
             {
+                var glab = HostTool.GitLab;
                 var title = "GitLab login (glab)";
-                var facts = Facts(("platform", platform), ("host", host), ("tool", "glab"));
+                var facts = Facts(("platform", platform), ("host", host), ("tool", glab.Name));
                 var status = PlatformDetector.RunGlabStatus(sforgeExecutable, p => tools.Run(p, "auth", "status").TextOrNull);
                 if (status is null)
                 {
-                    return new DoctorItem("host-login", Machine, Need, title, "glab is not installed or not on PATH.", why, [], facts,
-                        new DoctorFix(Terminal, null, "Install the GitLab CLI", ["winget install --id GLab.GLab -e"], null, null));
+                    return new DoctorItem("host-login", Machine, Need, title, glab.NotInstalled, why, [], facts,
+                        new DoctorFix(Terminal, null, $"Install the {glab.Product}", [glab.InstallCommand], null, null));
                 }
 
                 return PlatformDetector.GlabHosts(status).Contains(host)
                     ? new DoctorItem("host-login", Machine, Ok, title, $"glab is logged in to {host}.", why, [], facts, null)
-                    : new DoctorItem("host-login", Machine, Need, title, $"glab is not logged in to {host}.", why, [], facts,
-                        new DoctorFix(Terminal, null, "Log in with glab", [$"glab auth login --hostname {host}"], null, null));
+                    : new DoctorItem("host-login", Machine, Need, title, glab.NotLoggedIn(host), why, [], facts,
+                        new DoctorFix(Terminal, null, "Log in with glab", [glab.LoginCommand(host)], null, null));
             }
             case "unknown":
                 return new DoctorItem("host-login", Machine, Need, "Hosting platform", $"Cannot tell whether {host} is GitHub or GitLab.",

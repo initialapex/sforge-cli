@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.6.0 (2026-12-19)
+
+### Features
+
+- list, show and create tracker issues, and start a task from one (#35)
+
+### Fixes
+
+- run the hook end-to-end test under dotnet test -c Release (#32)
+
 ## v0.5.0 (2026-12-18)
 
 ### Features

@@ -16,7 +16,9 @@ public sealed record StartOptions(
     string? HotfixVersion,
     DateTimeOffset Now,
     string? PluginRoot = null,
-    string? At = null);
+    string? At = null,
+    string? Issue = null,
+    Meeting.IProcessRunner? Tracker = null);
 
 /// <summary>One workshop as reported by <c>sforge list</c>.</summary>
 public sealed record WorkshopInfo(
@@ -105,6 +107,17 @@ public static partial class TaskService
             return Outcome.Error($"The folder {worktreePath} already exists.");
         }
 
+        // issue-to-task: the issue is read before anything is created, so a missing one leaves no branch or worktree.
+        Issues.TrackerIssue? issue = null;
+        if (options.Issue is not null)
+        {
+            (issue, var issueError, _) = Issues.IssueCommands.Read(root, options.Issue, options.Tracker ?? new Meeting.ProcessRunner());
+            if (issue is null)
+            {
+                return issueError!;
+            }
+        }
+
         var (baseRef, baseError) = type == TaskType.Hotfix ? LatestReleaseTag(git, config) : ResolveBase(git, config);
         if (baseRef is null)
         {
@@ -129,17 +142,20 @@ public static partial class TaskService
 
         // The folder ignores itself, so it stays out of git even before .gitignore is committed (T3-b).
         File.WriteAllText(Path.Combine(workshop.LocalFolder, ".gitignore"), "*\n");
-        var title = string.IsNullOrWhiteSpace(options.Title) ? options.Name : options.Title.Trim();
-        File.WriteAllText(workshop.ReqPath, ReqFile.CreateSkeleton(id, type, title, branch, baseRef, options.Now, at));
+        var title = !string.IsNullOrWhiteSpace(options.Title) ? options.Title.Trim()
+            : !string.IsNullOrWhiteSpace(issue?.Title) ? issue.Title.Trim()
+            : options.Name;
+        File.WriteAllText(workshop.ReqPath, ReqFile.CreateSkeleton(id, type, title, branch, baseRef, options.Now, at, issue?.Url));
 
         // The playbook goes into Progress verbatim (T3-e); without the plugin folder, the skill runs progress init later.
         var progress = options.PluginRoot is null ? null : WorkshopCommands.InitProgress(workshop, options.PluginRoot);
         var progressNote = progress is { ExitCode: ExitCodes.Ok } ? $" {progress.Message}" : " Progress is empty: run sforge progress init.";
+        var issueNote = issue is null ? string.Empty : $" Linked issue #{issue.Number}.";
 
         return Outcome.Ok(
-            $"Started {id.Value}: branch {branch} {StartPoint(options.At, baseRef, at)}, worktree {worktreePath}.{progressNote}",
+            $"Started {id.Value}: branch {branch} {StartPoint(options.At, baseRef, at)}, worktree {worktreePath}.{issueNote}{progressNote}",
             new { id = id.Value, type = type.ToKey(), branch, baseRef, worktree = worktreePath, req = workshop.ReqPath,
-                  progress = progress?.ExitCode == ExitCodes.Ok, at });
+                  progress = progress?.ExitCode == ExitCodes.Ok, at, issue = issue?.Url });
     }
 
     /// <summary>Where a workshop starts, for the start message: the base, or the ref and commit a study starts at.</summary>
@@ -438,7 +454,8 @@ public static partial class TaskService
     /// Archives a task that is merged into the base branch, then removes its worktree and branch (W-08b,
     /// archive-scope). <paramref name="pullRequest"/> finds the PR link; without it, gh on a github repository.
     /// </summary>
-    public static Outcome Close(string directory, string id, PullRequestUrlLookup? pullRequest = null, Meeting.IProcessRunner? claude = null)
+    public static Outcome Close(string directory, string id, PullRequestUrlLookup? pullRequest = null, Meeting.IProcessRunner? claude = null,
+        Meeting.IProcessRunner? tracker = null)
     {
         var found = FindOne(directory, id, out var mainRoot, out var workshop);
         if (found is not null)
@@ -466,8 +483,11 @@ public static partial class TaskService
         var released = workshop.Branch.StartsWith("release/", StringComparison.Ordinal) || workshop.Branch.StartsWith("hotfix/", StringComparison.Ordinal);
         var status = study ? ArchiveStatus.Reported : released ? ArchiveStatus.Released : ArchiveStatus.Merged;
         var lookup = study ? null : pullRequest ?? (config.Platform == "github" ? Release.GitHubPullRequests.MergedUrl : null);
-        var archive = TaskArchive.Write(mainRoot!, config, workshop, status, null,
-            TaskArchive.PullRequestOf(lookup, mainRoot!, workshop.Branch), DateTimeOffset.Now);
+        var pullRequestUrl = TaskArchive.PullRequestOf(lookup, mainRoot!, workshop.Branch);
+
+        // issue-close: the linked issue is read from the req file now, before the worktree that holds it is removed.
+        var issueUrl = study ? null : ReqFile.Load(new Workshop(workshop.Path).ReqPath).Get(Issues.IssueCommands.ReqKey);
+        var archive = TaskArchive.Write(mainRoot!, config, workshop, status, null, pullRequestUrl, DateTimeOffset.Now);
         if (archive.ExitCode != ExitCodes.Ok)
         {
             return archive;
@@ -479,7 +499,12 @@ public static partial class TaskService
             return failed;
         }
 
-        return Outcome.Ok($"Closed {workshop.Id}: removed {workshop.Path} and the branch {workshop.Branch}. {archive.Message}",
+        // A task merged into develop is not closed by its Closes #N line on GitHub, so close closes the issue; a failure
+        // never fails the close, it is only reported.
+        var issueNote = string.IsNullOrWhiteSpace(issueUrl)
+            ? string.Empty
+            : " " + Issues.IssueCommands.CloseLinked(mainRoot!, issueUrl, pullRequestUrl, workshop.Branch, tracker ?? new Meeting.ProcessRunner());
+        return Outcome.Ok($"Closed {workshop.Id}: removed {workshop.Path} and the branch {workshop.Branch}. {archive.Message}{issueNote}",
             new { id = workshop.Id, branch = workshop.Branch, archive = archive.Data });
     }
 
