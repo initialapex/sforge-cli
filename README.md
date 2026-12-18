@@ -79,3 +79,15 @@ A repository whose `.sforge.json` sets `"preReleases": false` releases only fina
 `sforge release start --version X.Y.Z` instead. `release plan` without `--pre` still recommends the next version.
 Without the key, pre-releases work as before. The sforge plugin sets it: a pre-release tag leaves
 `.claude-plugin/plugin.json` unchanged, so Claude Code would keep the installed plugin at the old version.
+
+### The developer's language: `"developerLanguage"`
+
+A repository whose `.sforge.json` sets `"developerLanguage"`, for example `"zh-TW"`, gets one more core rule from the
+SessionStart hook (`sforge hook claude session-start`), on every start, resume, clear, and compaction: replies, questions
+(AskUserQuestion questions and options included), reports, and the prose of Goal, Decisions, and Acceptance in the req
+file are in that language; ids, field names, AutomationIds, and code names stay English; code, comments, commits, PRs,
+and the feature map follow the repository's rules. The value goes into the rule as written, so any name works; a BCP 47
+tag such as `zh-TW` or `ja` is the shortest. Without the key, or with a blank value, there is no rule. A `.sforge.json`
+that cannot be read keeps the core rules and adds a line with the error instead (and leaves out the unfinished
+workshops of the main checkout). `sforge setup` does not write the key. `languages` is a different setting: the
+programming languages of the repository.

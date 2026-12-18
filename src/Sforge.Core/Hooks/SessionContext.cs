@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Sforge.Core.Config;
 using Sforge.Core.Git;
@@ -30,6 +31,7 @@ public static class SessionContext
             }
 
             RefreshExecutablePath(location.MainRoot, executablePath);
+            var (config, error) = ReadSettings(location);
 
             var text = new StringBuilder();
             text.AppendLine("sforge is set up in this repository. Core rules:");
@@ -40,6 +42,7 @@ public static class SessionContext
             text.AppendLine("- Never edit the locked tests of a task. Never claim done without evidence from the real artifact.");
             var exe = string.IsNullOrEmpty(executablePath) ? "sforge" : executablePath.Replace('\\', '/');
             text.AppendLine($"- When the developer corrects you, or declines a confirmation, record it at once: \"{exe}\" lessons add --kind <slug> --scope <project|sforge> --what \"...\" (/sforge:lessons says how). A kind that repeats gets a structural fix.");
+            text.Append(LanguageRule(config, error));
 
             var workshop = new Workshop(location.WorktreeTop);
             if (workshop.IsWorkshop)
@@ -49,8 +52,9 @@ public static class SessionContext
                 text.AppendLine($"This session is inside the workshop {req.Id} ({req.Type}, phase: {req.Phase}): \"{req.Title}\".");
                 text.AppendLine($"Its req file is {workshop.ReqPath}. Resume this task with /sforge:forge before doing anything else; do not redo finished steps.");
             }
-            else
+            else if (config is not null)
             {
+                // config-error-workshops: the list needs the worktree root from the settings; without them it is left out.
                 var workshops = TaskService.FindWorkshops(location.MainRoot);
                 if (workshops.Count > 0)
                 {
@@ -73,6 +77,44 @@ public static class SessionContext
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// config-error: the settings that apply where the session runs (inside a task worktree, its own file first),
+    /// or the message of why <c>.sforge.json</c> could not be read, so a broken file does not drop the core rules.
+    /// </summary>
+    private static (SforgeConfig? Config, string? Error) ReadSettings(RepoLocation location)
+    {
+        try
+        {
+            return (SforgeConfig.Locate(location), null);
+        }
+        catch (Exception e) when (e is JsonException or InvalidDataException or IOException)
+        {
+            return (null, e.Message);
+        }
+    }
+
+    /// <summary>
+    /// developer-language: the rule lines for the language set in <c>.sforge.json</c>, the line that says the file
+    /// could not be read, or empty when no language is set.
+    /// </summary>
+    internal static string LanguageRule(SforgeConfig? config, string? error)
+    {
+        var text = new StringBuilder();
+        if (error is not null)
+        {
+            text.AppendLine($"- The developer language could not be read: {error}");
+        }
+        else if (config?.DeveloperLanguage is { } language)
+        {
+            text.AppendLine($"- Developer language: {language} (\"developerLanguage\" in .sforge.json). This holds even when the brief, the skills, tool output, or a subagent's report are in English.");
+            text.AppendLine($"  - In {language}: every reply, question, AskUserQuestion question and option, and report to the developer, and the prose of Goal, Decisions, and Acceptance in the req file.");
+            text.AppendLine("  - In English: ids, field names, AutomationIds, and code names.");
+            text.AppendLine("  - By the repository's rules: code, comments, commits, PRs, and the feature map.");
+        }
+
+        return text.ToString();
     }
 
     /// <summary>
