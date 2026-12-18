@@ -112,7 +112,7 @@ public static partial class LockService
             var later = Snapshot(git, new FileSource.Commit(sha), caseIds, testPaths);
             if (mergedSide is not null)
             {
-                RebaselineMerge(git, items, later, firstParent, mergedSide, caseIds, testPaths);
+                RebaselineMerge(git, items, later, firstParent, mergedSide, testPaths);
             }
 
             var laterByKey = later.ToDictionary(i => i.Key, StringComparer.Ordinal);
@@ -145,7 +145,7 @@ public static partial class LockService
     {
         if (git.TryRun("rev-parse", "-q", "--verify", "MERGE_HEAD") is { Success: true } mergeHead)
         {
-            RebaselineMerge(git, items, current, "HEAD", mergeHead.Output, caseIds, testPaths);
+            RebaselineMerge(git, items, current, "HEAD", mergeHead.Output, testPaths);
         }
     }
 
@@ -153,17 +153,19 @@ public static partial class LockService
     /// What a merge takes unchanged from the merged side was reviewed there and is not this task's edit: an item whose
     /// value in <paramref name="result"/> equals the merged side and differs from the first parent takes the result as
     /// its baseline (dropped when the result no longer has it). A value that differs from both sides stays a violation.
+    /// Both sides are read by the item's key (<see cref="TestLocator.HashesByKey"/>), not through their tagged tests, so
+    /// a shared helper that no tagged test on the merged side uses still has its value there.
     /// </summary>
     private static void RebaselineMerge(GitRunner git, Dictionary<string, LockedItem> items, IReadOnlyCollection<LockedItem> result,
-        string firstParent, string mergedSide, IReadOnlyCollection<string> caseIds, IReadOnlyList<string>? testPaths)
+        string firstParent, string mergedSide, IReadOnlyList<string>? testPaths)
     {
         var now = result.ToDictionary(i => i.Key, StringComparer.Ordinal);
-        var first = Snapshot(git, new FileSource.Commit(firstParent), caseIds, testPaths).ToDictionary(i => i.Key, StringComparer.Ordinal);
-        var merged = Snapshot(git, new FileSource.Commit(mergedSide), caseIds, testPaths).ToDictionary(i => i.Key, StringComparer.Ordinal);
+        var first = TestLocator.HashesByKey(TestFiles(git, new FileSource.Commit(firstParent), testPaths), items.Keys);
+        var merged = TestLocator.HashesByKey(TestFiles(git, new FileSource.Commit(mergedSide), testPaths), items.Keys);
         foreach (var key in items.Keys.ToList())
         {
             var value = now.GetValueOrDefault(key)?.Hash;
-            if (value != merged.GetValueOrDefault(key)?.Hash || value == first.GetValueOrDefault(key)?.Hash)
+            if (value != merged.GetValueOrDefault(key) || value == first.GetValueOrDefault(key))
             {
                 continue;
             }
