@@ -201,6 +201,11 @@ public sealed class SforgeConfig
                 $"{FileName} has version {config.Version}; this sforge understands up to {CurrentVersion}. Update sforge.");
         }
 
+        if (string.IsNullOrWhiteSpace(config.DeveloperLanguage))
+        {
+            config.DeveloperLanguage = null;
+        }
+
         return config;
     }
 
