@@ -9,7 +9,8 @@ public sealed class Arguments
     private static readonly HashSet<string> Switches =
         ["json", "yes", "replace-hooks-path", "help", "staged", "head", "all", "dry-run", "new"];
 
-    private readonly Dictionary<string, string> _options = new(StringComparer.Ordinal);
+    // Every value of each option in order; a repeated option keeps them all.
+    private readonly Dictionary<string, List<string>> _options = new(StringComparer.Ordinal);
     private readonly HashSet<string> _flags = new(StringComparer.Ordinal);
 
     public List<string> Positional { get; } = [];
@@ -31,7 +32,7 @@ public sealed class Arguments
             var equals = name.IndexOf('=');
             if (equals > 0)
             {
-                result._options[name[..equals]] = name[(equals + 1)..];
+                result.Add(name[..equals], name[(equals + 1)..]);
             }
             else if (Switches.Contains(name) || i + 1 >= args.Count)
             {
@@ -39,17 +40,28 @@ public sealed class Arguments
             }
             else
             {
-                result._options[name] = args[++i];
+                result.Add(name, args[++i]);
             }
         }
 
         return result;
     }
 
-    public string? Option(string name) => _options.TryGetValue(name, out var value) ? value : null;
+    /// <summary>The value of an option; the last one when it is given more than once.</summary>
+    public string? Option(string name) => _options.TryGetValue(name, out var values) ? values[^1] : null;
 
     /// <summary>Every value of an option that may repeat, such as <c>--label a --label b</c>, in order.</summary>
-    public IReadOnlyList<string> Options(string name) => throw new NotImplementedException();
+    public IReadOnlyList<string> Options(string name) => _options.TryGetValue(name, out var values) ? values : [];
+
+    private void Add(string name, string value)
+    {
+        if (!_options.TryGetValue(name, out var values))
+        {
+            _options[name] = values = [];
+        }
+
+        values.Add(value);
+    }
 
     public bool Flag(string name) => _flags.Contains(name);
 }
