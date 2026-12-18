@@ -202,6 +202,11 @@ public static class Program
                 return RunHook(parsed, stdin, stdout, stderr, cwd);
             case "thread":
                 return RunThread(parsed, stdin, cwd, stdout, stderr);
+            case "review":
+                return parsed.Positional.ElementAtOrDefault(1) == "reply" && parsed.Positional.Count >= 4
+                    ? Write(ReviewReplies.Reply(cwd, parsed.Positional[2],
+                        parsed.Positional[3] == "-" ? stdin.ReadToEnd() : parsed.Positional[3]), parsed, stdout, stderr)
+                    : UsageError(stderr, ReviewUsage);
             case "role":
                 return parsed.Positional.ElementAtOrDefault(1) == "list"
                     ? Write(RoleCommands.List(cwd), parsed, stdout, stderr)
@@ -227,6 +232,8 @@ public static class Program
 
     private const string ProgressUsage =
         "Usage: sforge progress init | show | set <step id> <done|doing|todo|na> [--note \"...\"] | add \"<text>\" [--after <step id>]";
+
+    private const string ReviewUsage = "Usage: sforge review reply <comment id> \"<text>\" | -";
 
     private const string ThreadUsage =
         "Usage: sforge thread open --topic \"<topic>\" [--slug <name>] [--with <role,role>] [--yes]\n" +
@@ -636,6 +643,8 @@ public static class Program
                                                            Record a correction (kept on this machine only)
           lessons list [--task <id>]                       This repository's corrections by kind; repeated kinds marked
           lessons export --to <folder> [--dry-run]         Write the lessons about sforge itself, without project details
+          review reply <comment id> "<text>" | -           Answer a sent comment of the app's spec review
+                                                           (- reads the text from standard input)
           check pr                                         Check that the PR may open
           pr body                                          Draft the PR description into .sforge/pr-body.md
           pr submodules                                    List the changed submodules and their target branches
