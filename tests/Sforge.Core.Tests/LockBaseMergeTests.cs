@@ -217,6 +217,20 @@ public sealed class LockBaseMergeTests : IDisposable
 
     [Fact]
     [Trait("AC", "lock.base-merge-changes")]
+    public void AMergeThatDeletesThisTasksOwnLockedTest_FailsTheCheck()
+    {
+        // The base never had this test, so its absence on the merged side is no change the base made.
+        _git.Run("merge", "-q", "--no-commit", "--no-ff", "origin/develop");
+        _git.Run("rm", "-q", "tests/Calc.Tests/CalculatorTests.cs");
+
+        var outcome = Check(LockCheckMode.Staged);
+
+        Assert.Equal(ExitCodes.Error, outcome.ExitCode);
+        Assert.Contains("Subtract_ReturnsDifference", outcome.Message);
+    }
+
+    [Fact]
+    [Trait("AC", "lock.base-merge-changes")]
     public void AMergeThatChangesALockedItemBeyondBothSides_FailsTheCheck()
     {
         _git.Run("merge", "-q", "--no-commit", "--no-ff", "origin/develop");
