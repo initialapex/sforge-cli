@@ -40,6 +40,7 @@ public static class SessionContext
             text.AppendLine("- Never edit the locked tests of a task. Never claim done without evidence from the real artifact.");
             var exe = string.IsNullOrEmpty(executablePath) ? "sforge" : executablePath.Replace('\\', '/');
             text.AppendLine($"- When the developer corrects you, or declines a confirmation, record it at once: \"{exe}\" lessons add --kind <slug> --scope <project|sforge> --what \"...\" (/sforge:lessons says how). A kind that repeats gets a structural fix.");
+            text.Append(LanguageRule(location));
 
             var workshop = new Workshop(location.WorktreeTop);
             if (workshop.IsWorkshop)
@@ -74,6 +75,12 @@ public static class SessionContext
             return null;
         }
     }
+
+    /// <summary>
+    /// developer-language: the rule lines for the language set in <c>.sforge.json</c>, the line that says the file
+    /// could not be read, or empty when no language is set.
+    /// </summary>
+    internal static string LanguageRule(RepoLocation location) => throw new NotImplementedException();
 
     /// <summary>
     /// Keeps the git hooks pointed at the current executable: a plugin update moves the executable
