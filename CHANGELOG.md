@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.4.0 (2026-12-18)
+
+### Features
+
+- archive list and show commands for archived tasks (#26)
+
 ## v0.3.0 (2026-12-17)
 
 ### Features
