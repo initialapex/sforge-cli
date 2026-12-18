@@ -1,4 +1,4 @@
-﻿using System.Reflection;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using Sforge.Core;
@@ -92,7 +92,14 @@ public static class Program
     }
 
     /// <summary>Runs one command; separated from <see cref="Main"/> so tests can call it.</summary>
-    public static int Run(string[] args, TextReader stdin, TextWriter stdout, TextWriter stderr, string cwd)
+    public static int Run(string[] args, TextReader stdin, TextWriter stdout, TextWriter stderr, string cwd) =>
+        Run(args, stdin, stdout, stderr, cwd, new ProcessRunner());
+
+    /// <summary>
+    /// Runs one command with <paramref name="tracker"/> as the runner of gh and glab for the issue tracker (issue,
+    /// start --issue, close); tests pass a fake.
+    /// </summary>
+    public static int Run(string[] args, TextReader stdin, TextWriter stdout, TextWriter stderr, string cwd, IProcessRunner tracker)
     {
         var parsed = Arguments.Parse(args);
         var command = parsed.Positional.FirstOrDefault();
@@ -149,7 +156,9 @@ public static class Program
                     parsed.Option("version"),
                     DateTimeOffset.Now,
                     WorkshopCommands.PluginRoot(parsed.Option("plugin")),
-                    parsed.Option("at"))), parsed, stdout, stderr);
+                    parsed.Option("at"),
+                    parsed.Option("issue"),
+                    tracker)), parsed, stdout, stderr);
             case "progress":
                 return parsed.Positional.ElementAtOrDefault(1) switch
                 {
@@ -174,7 +183,9 @@ public static class Program
             case "close":
                 return parsed.Positional.Count < 2
                     ? UsageError(stderr, "close needs the task id: sforge close <id>")
-                    : Write(TaskService.Close(cwd, parsed.Positional[1]), parsed, stdout, stderr);
+                    : Write(TaskService.Close(cwd, parsed.Positional[1], tracker: tracker), parsed, stdout, stderr);
+            case "issue":
+                return RunIssue(parsed, cwd, tracker, stdout, stderr);
             case "archive":
                 return parsed.Positional.ElementAtOrDefault(1) switch
                 {
@@ -283,6 +294,40 @@ public static class Program
 
         ClaudeHooks.SetState(cwd, state, Participants.Process, DateTimeOffset.Now);
         return Write(Outcome.Ok($"State: {SessionStates.ToKey(state)}."), parsed, stdout, stderr);
+    }
+
+    private const string IssueUsage =
+        "Usage: sforge issue list [--assignee @me] [--label <label>]... [--milestone <title>] [--search \"<text>\"] [--limit 100]\n" +
+        "       sforge issue show <number>\n" +
+        "       sforge issue create --title \"<text>\" [--body \"<text>\" | --body-file <file>]";
+
+    /// <summary><c>sforge issue list | show | create</c>: the tracker's issues through gh or glab (cli-interface).</summary>
+    private static int RunIssue(Arguments parsed, string cwd, IProcessRunner tracker, TextWriter stdout, TextWriter stderr)
+    {
+        var p = parsed.Positional;
+        switch (p.ElementAtOrDefault(1))
+        {
+            case "list":
+            {
+                var limit = Sforge.Core.Issues.IssueListOptions.DefaultLimit;
+                if (parsed.Option("limit") is { } text
+                    && (!int.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out limit) || limit <= 0))
+                {
+                    return UsageError(stderr, "--limit takes a positive number of issues, for example --limit 50");
+                }
+
+                var options = new Sforge.Core.Issues.IssueListOptions(
+                    parsed.Option("assignee"), parsed.Options("label"), parsed.Option("milestone"), parsed.Option("search"), limit);
+                return Write(Sforge.Core.Issues.IssueCommands.List(cwd, options, tracker), parsed, stdout, stderr);
+            }
+            case "show" when p.Count >= 3:
+                return Write(Sforge.Core.Issues.IssueCommands.Show(cwd, p[2], tracker), parsed, stdout, stderr);
+            case "create" when parsed.Option("title") is { } title && !(parsed.Option("body") is not null && parsed.Option("body-file") is not null):
+                return Write(Sforge.Core.Issues.IssueCommands.Create(cwd, title, parsed.Option("body"), parsed.Option("body-file"), tracker),
+                    parsed, stdout, stderr);
+            default:
+                return UsageError(stderr, IssueUsage);
+        }
     }
 
     private const string ProgressUsage =
@@ -672,15 +717,23 @@ public static class Program
         Commands:
           setup [--repo <folder>] [--replace-hooks-path]   Deploy sforge into a repository
           doctor [--repo <folder>]                         Check this machine and this repository before agents start
-          start --type <type> --name <name> [--title <text>] [--version X.Y.Z] [--at <ref>]
+          start --type <type> --name <name> [--title <text>] [--version X.Y.Z] [--at <ref>] [--issue <number>]
                                                            Start a task: branch, worktree, req file
-                                                           (--at: a study only, the branch or commit to start at)
+                                                           (--at: a study only, the branch or commit to start at;
+                                                           --issue: link the tracker's issue, whose title is the default)
           list                                             List unfinished workshops
           abandon <id> [--reason "..."] [--yes]            Delete a task that will not be merged (archived with a reason)
           close <id>                                       Archive a merged task (a study: one with no own commits
-                                                           and a close summary in its report), then clean it up
+                                                           and a close summary in its report), then clean it up;
+                                                           closes the issue that start --issue linked
           archive list | show <id>                         The archived tasks, newest closed first, or one with its req file
                                                            and verification results
+          issue list [--assignee @me] [--label <label>]... [--search "<text>"] [--limit 100] ...
+                                                           The open issues of the tracker that "platform" in .sforge.json
+                                                           names, through gh or glab (run 'sforge issue' for every filter)
+          issue show <number>                              One issue with its body and state
+          issue create --title "<text>" [--body "<text>" | --body-file <file>]
+                                                           Create an issue on the tracker
           state set <idle|running|waiting>                 Set the agent state of this session in this workshop
           phase set <phase>                                Set the phase in the req file of this workshop
           check spec                                       Run the spec gate on this workshop's req file
