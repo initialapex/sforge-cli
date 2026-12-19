@@ -507,7 +507,7 @@ public static class Program
             return UsageError(stderr, "Usage: sforge guard --command \"<command line>\" [--cwd <folder>]");
         }
 
-        var findings = GuardRules.Classify(command, ClaudeHooks.ContextFor(parsed.Option("cwd") ?? cwd));
+        var findings = GuardRules.Classify(command, parsed.Option("cwd") ?? cwd, ClaudeHooks.ContextFor);
         var outcome = findings.Count == 0
             ? Outcome.Ok("allow: the command may run without asking.", new { decision = "allow", findings })
             : Outcome.NeedsConfirmation(

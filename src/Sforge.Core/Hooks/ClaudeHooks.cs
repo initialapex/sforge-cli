@@ -42,11 +42,7 @@ public static class ClaudeHooks
                 return null;
             }
 
-            // Only a push needs the repository context (current branch, protected branches).
-            var context = command.Contains("push", StringComparison.OrdinalIgnoreCase)
-                ? ContextFor(cwd)
-                : new GuardContext(new SforgeConfig().ProtectedBranches, null);
-            var findings = GuardRules.Classify(command, context);
+            var findings = GuardRules.Classify(command, cwd, ContextFor);
             return findings.Count == 0 ? null : AskJson(findings);
         }
         catch (Exception)

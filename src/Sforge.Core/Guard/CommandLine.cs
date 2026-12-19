@@ -3,19 +3,33 @@ using System.Text;
 namespace Sforge.Core.Guard;
 
 /// <summary>
+/// One step of a command line: a simple command with its words, or, without words, the start (<see cref="Opens"/>) or
+/// the end of a group in parentheses, which bash runs in a shell of its own.
+/// </summary>
+public sealed record CommandStep(IReadOnlyList<string> Words, bool Opens = false);
+
+/// <summary>
 /// Splits a shell command line (bash or PowerShell) into simple commands and their words.
 /// It is a lenient tokenizer for classification, not a full shell parser: quotes are honored,
 /// and the separators <c>&amp;&amp;</c>, <c>||</c>, <c>;</c>, <c>|</c>, and line breaks end a command.
 /// </summary>
 public static class CommandLine
 {
-    public static IReadOnlyList<IReadOnlyList<string>> Split(string commandLine)
+    public static IReadOnlyList<IReadOnlyList<string>> Split(string commandLine) =>
+        Steps(commandLine).Where(s => s.Words.Count > 0).Select(s => s.Words).ToList();
+
+    /// <summary>The commands of <see cref="Split"/> with the starts and ends of the groups in parentheses between them.</summary>
+    public static IReadOnlyList<CommandStep> Steps(string commandLine)
     {
-        var commands = new List<IReadOnlyList<string>>();
+        var steps = new List<CommandStep>();
         var words = new List<string>();
         var word = new StringBuilder();
         var inWord = false;
         char? quote = null;
+
+        // Open groups, and open parentheses inside a word, such as those of $(...).
+        var groups = 0;
+        var inner = 0;
 
         void EndWord()
         {
@@ -32,7 +46,12 @@ public static class CommandLine
             EndWord();
             if (words.Count > 0)
             {
-                commands.Add(words.ToArray());
+                var command = Normalize(words);
+                if (command.Count > 0)
+                {
+                    steps.Add(new CommandStep(command));
+                }
+
                 words.Clear();
             }
         }
@@ -82,9 +101,23 @@ public static class CommandLine
 
                     EndCommand();
                     break;
-                case '(' or ')' or '{' or '}' when !inWord:
-                    // Grouping and PowerShell script blocks: treat as separators.
+                case '(' when !inWord:
                     EndCommand();
+                    groups++;
+                    steps.Add(new CommandStep([], Opens: true));
+                    break;
+                case ')' when inner == 0 && groups > 0:
+                    EndCommand();
+                    groups--;
+                    steps.Add(new CommandStep([]));
+                    break;
+                case ')' or '{' or '}' when !inWord:
+                    // PowerShell script blocks: treat as separators.
+                    EndCommand();
+                    break;
+                case '(' or ')':
+                    inner = c == '(' ? inner + 1 : Math.Max(0, inner - 1);
+                    word.Append(c);
                     break;
                 default:
                     word.Append(c);
@@ -94,7 +127,7 @@ public static class CommandLine
         }
 
         EndCommand();
-        return commands.Select(Normalize).Where(c => c.Count > 0).ToList();
+        return steps;
     }
 
     /// <summary>Drops leading environment assignments and the PowerShell call operator.</summary>

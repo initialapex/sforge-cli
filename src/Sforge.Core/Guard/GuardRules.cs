@@ -1,9 +1,14 @@
 using System.Text.RegularExpressions;
+using Sforge.Core.Config;
 
 namespace Sforge.Core.Guard;
 
 /// <summary>Context that some rules need, such as the branch checked out where the command runs.</summary>
-public sealed record GuardContext(IReadOnlyList<string> ProtectedBranches, string? CurrentBranch);
+public sealed record GuardContext(IReadOnlyList<string> ProtectedBranches, string? CurrentBranch)
+{
+    /// <summary>False when the command line does not tell which repository the command acts on.</summary>
+    public bool RepositoryKnown { get; init; } = true;
+}
 
 /// <summary>One reason why a command needs the developer's confirmation.</summary>
 public sealed record GuardFinding(string Rule, string Reason);
@@ -32,12 +37,55 @@ public static partial class GuardRules
     public static bool MayMatch(string commandLine) =>
         TriggerWords.Any(w => commandLine.Contains(w, StringComparison.OrdinalIgnoreCase));
 
-    public static IReadOnlyList<GuardFinding> Classify(string commandLine, GuardContext context)
+    public static IReadOnlyList<GuardFinding> Classify(string commandLine, GuardContext context) =>
+        Classify(commandLine, null, _ => context);
+
+    /// <summary>
+    /// Classifies a line that runs in <paramref name="cwd"/>. A push is judged by the repository it acts on: the folder
+    /// is followed through <c>cd</c> and <c>git -C</c>, and <paramref name="contextOf"/>, called only for a push, reads
+    /// the context of a folder.
+    /// </summary>
+    public static IReadOnlyList<GuardFinding> Classify(string commandLine, string? cwd, Func<string?, GuardContext> contextOf)
     {
         var findings = new List<GuardFinding>();
-        foreach (var command in CommandLine.Split(commandLine))
+        var folder = new ShellFolder(cwd);
+        var pushed = new Stack<ShellFolder>();
+        var groups = new Stack<ShellFolder>();
+
+        GuardContext ContextIn(ShellFolder target)
         {
-            var words = UnwrapInterpreter(command);
+            if (target.Known)
+            {
+                return contextOf(target.Path);
+            }
+
+            // The repository may be the session's or any other: the protected branches of both count.
+            var session = contextOf(cwd);
+            return session with
+            {
+                ProtectedBranches = [.. session.ProtectedBranches.Union(new SforgeConfig().ProtectedBranches)],
+                CurrentBranch = null,
+                RepositoryKnown = false,
+            };
+        }
+
+        foreach (var step in CommandLine.Steps(commandLine))
+        {
+            if (step.Words.Count == 0)
+            {
+                if (step.Opens)
+                {
+                    groups.Push(folder);
+                }
+                else
+                {
+                    folder = groups.Pop();
+                }
+
+                continue;
+            }
+
+            var words = UnwrapInterpreter(step.Words);
             if (words.Count == 0)
             {
                 continue;
@@ -47,8 +95,18 @@ public static partial class GuardRules
             var args = words.Skip(1).ToList();
             switch (program)
             {
+                case "cd" or "chdir" or "set-location" or "sl":
+                    folder = folder.ChangeTo(args);
+                    break;
+                case "pushd" or "push-location":
+                    pushed.Push(folder);
+                    folder = folder.ChangeTo(args);
+                    break;
+                case "popd" or "pop-location":
+                    folder = pushed.TryPop(out var before) ? before : ShellFolder.Unknown;
+                    break;
                 case "git":
-                    ClassifyGit(args, context, findings);
+                    ClassifyGit(args, folder, ContextIn, findings);
                     break;
                 case "gh":
                     ClassifyGh(args, findings);
@@ -81,9 +139,9 @@ public static partial class GuardRules
         return findings;
     }
 
-    private static void ClassifyGit(List<string> args, GuardContext context, List<GuardFinding> findings)
+    private static void ClassifyGit(List<string> args, ShellFolder folder, Func<ShellFolder, GuardContext> contextIn, List<GuardFinding> findings)
     {
-        var index = SkipGitGlobalOptions(args);
+        var (index, target) = ReadGitGlobalOptions(args, folder);
         if (index >= args.Count)
         {
             return;
@@ -94,7 +152,7 @@ public static partial class GuardRules
         switch (sub)
         {
             case "push":
-                ClassifyPush(rest, context, findings);
+                ClassifyPush(rest, contextIn(target), findings);
                 break;
             case "branch":
                 var force = rest.Contains("-D")
@@ -108,16 +166,26 @@ public static partial class GuardRules
         }
     }
 
-    /// <summary>Skips git options that come before the subcommand, such as <c>-C path</c>.</summary>
-    private static int SkipGitGlobalOptions(List<string> args)
+    /// <summary>Reads the git options before the subcommand: its index, and the folder that <c>-C</c> makes git act in.</summary>
+    private static (int Index, ShellFolder Folder) ReadGitGlobalOptions(List<string> args, ShellFolder folder)
     {
         var i = 0;
         while (i < args.Count && args[i].StartsWith('-'))
         {
+            var name = args[i].Split('=')[0];
+            if (name == "-C" && i + 1 < args.Count)
+            {
+                folder = folder.Enter(args[i + 1]);
+            }
+            else if (name is "--git-dir" or "--work-tree")
+            {
+                folder = ShellFolder.Unknown;
+            }
+
             i += args[i] is "-C" or "-c" or "--git-dir" or "--work-tree" or "--namespace" ? 2 : 1;
         }
 
-        return i;
+        return (i, folder);
     }
 
     private static void ClassifyPush(List<string> args, GuardContext context, List<GuardFinding> findings)
@@ -163,6 +231,10 @@ public static partial class GuardRules
             {
                 findings.Add(new("git-push-protected", $"Pushes the current branch '{context.CurrentBranch}', which is protected."));
             }
+            else if (!context.RepositoryKnown)
+            {
+                findings.Add(UnknownRepository);
+            }
 
             return;
         }
@@ -187,6 +259,12 @@ public static partial class GuardRules
             var destination = colon < 0 ? spec : spec[(colon + 1)..];
             if (destination == "HEAD" || (colon < 0 && source == "HEAD"))
             {
+                if (!context.RepositoryKnown)
+                {
+                    findings.Add(UnknownRepository);
+                    continue;
+                }
+
                 destination = context.CurrentBranch ?? destination;
             }
 
@@ -208,6 +286,9 @@ public static partial class GuardRules
             }
         }
     }
+
+    private static GuardFinding UnknownRepository { get; } = new("git-push-protected",
+        "The guard cannot tell in which repository this push runs, so it may push a protected branch; write the folder as a plain path, or name the branch.");
 
     private static bool LooksLikeTag(string name) =>
         FinalVersionTag().IsMatch(name) || PreReleaseTag().IsMatch(name);
