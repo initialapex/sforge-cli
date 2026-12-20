@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Sforge.Core.Config;
 using Sforge.Core.Guard;
@@ -202,6 +203,89 @@ public sealed class GuardOtherRepoEdgeTests : IDisposable
         Assert.Equal(["git-push-force"],
             Findings("test -d x && cd {B}; git push --force origin feat/x", onDevelop: "C", ShellKind.Bash).Select(f => f.Rule));
 
+    /// <summary>
+    /// The lines that broke two earlier designs, each of which read more of the shell than this one. The old rules judge
+    /// every push in the session's folder; a finding of theirs may go only when the guard followed the line elsewhere,
+    /// and then it has not read the session's folder at all.
+    /// </summary>
+    [Theory]
+    [Trait("AC", "guard.leaves-session-repo")]
+    [InlineData("A", ShellKind.Bash)]
+    [InlineData("A", ShellKind.PowerShell)]
+    [InlineData("A", ShellKind.Unknown)]
+    [InlineData("B", ShellKind.Bash)]
+    [InlineData("B", ShellKind.PowerShell)]
+    public void AnOddLine_KeepsEveryFindingOfTheSessionsRules(string onDevelop, ShellKind shell)
+    {
+        using var stream = typeof(GuardOtherRepoEdgeTests).Assembly.GetManifestResourceStream("GuardOddLines.json")!;
+        var lines = JsonSerializer.Deserialize<string[]>(stream)!;
+        Assert.True(lines.Length > 500);
+
+        var lost = new List<string>();
+        foreach (var line in lines)
+        {
+            var read = new List<string?>();
+            var now = Findings(line, onDevelop, shell, read);
+            var old = GuardRules.ClassifyInSession(Fill(line), ContextOf(Folder("A"), onDevelop));
+            if (old.Select(f => f.Rule).Except(now.Select(f => f.Rule)).Any() && (read.Count == 0 || read.Contains(Folder("A"))))
+            {
+                lost.Add(line);
+            }
+        }
+
+        Assert.Empty(lost);
+    }
+
+    public static TheoryData<string, string> LongLines => new()
+    {
+        { "60 pushes", Repeat("git push origin feat/x\n", 60) },
+        { "60 pushes, not plain", "x=1\n" + Repeat("git push origin feat/x\n", 60) },
+        { "20000 pushd", Repeat("pushd .;", 20000) + "git push" },
+        { "20000 pushd, not plain", "x=1;" + Repeat("pushd .;", 20000) + "git push" },
+        { "pushd to and fro", Repeat("a && pushd ../B; a && pushd ../A; ", 5000) + "git push" },
+        { "folders that do not exist", "x=1;" + string.Concat(Enumerable.Range(0, 16000).Select(i => $"cd n{i};")) + "git push" },
+        { "one command of cd", "echo $x " + Repeat("cd ", 66000) + "\ngit push" },
+        { "one word", "echo " + new string('a', 200000) + "\ngit push" },
+        { "one word, not plain", "echo " + new string('a', 200000) + "$\ngit push" },
+        { "nested here-documents", string.Concat(Enumerable.Range(0, 14000).Select(i => $"bash <<E{i}\n")) + "git push" },
+        { "here-strings", Repeat("@'\n", 66000) + "git push" },
+        { "signs in quotes", "echo \"$(" + new string('<', 200000) + "\"\ngit push" },
+        { "a long message", "git commit -m \"$(cat <<'EOF'\n" + Repeat("it's \"x\" $(y) `z`\n", 10000) + "EOF\n)\" && git push" },
+        { "a message without an end", Repeat("git commit -m \"$(cat <<'EOF'\n", 6000) + "\ngit push" },
+        { "groups", new string('(', 100000) + "git push" + new string(')', 100000) },
+        { "blocks", Repeat("if a; then ", 18000) + "git push" },
+        { "substitutions", "echo " + Repeat("$(", 100000) + "\ngit push" },
+    };
+
+    private static string Repeat(string text, int count) => string.Concat(Enumerable.Repeat(text, count));
+
+    /// <summary>
+    /// A hook that overflows the stack or runs into its time limit lets the command run. The hook runs as a process of its
+    /// own, so that its processor time does not hold that of the tests beside this one.
+    /// </summary>
+    [Theory]
+    [Trait("AC", "guard.leaves-session-repo")]
+    [MemberData(nameof(LongLines))]
+    public void ALongLine_IsJudgedInTime(string what, string line)
+    {
+        using var session = new TempRepo();
+        session.Git.Run("checkout", "-q", "-B", "develop");
+        var info = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "sforge.exe"), ["hook", "claude", "pre-tool-use"])
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+        };
+        using var hook = Process.Start(info)!;
+        hook.StandardInput.Write(HookInput(line, session.Root));
+        hook.StandardInput.Close();
+        var output = hook.StandardOutput.ReadToEnd();
+        hook.WaitForExit();
+
+        Assert.Equal(0, hook.ExitCode);
+        Assert.Equal(!what.StartsWith("60", StringComparison.Ordinal), output.Contains("\"ask\""));
+        Assert.InRange(hook.TotalProcessorTime, TimeSpan.Zero, TimeSpan.FromSeconds(2));
+    }
+
     [Theory]
     [Trait("AC", "guard.other-repo")]
     [InlineData("")]
@@ -217,20 +301,19 @@ public sealed class GuardOtherRepoEdgeTests : IDisposable
         Assert.InRange(read.Count, 1, 6);
     }
 
-    /// <summary>The reason the hook asks with for a command of <paramref name="cwd"/>, or null when it lets it run.</summary>
-    private static string? Ask(string command, string cwd)
+    private static string HookInput(string command, string cwd) => new JsonObject
     {
-        var input = new JsonObject
-        {
-            ["hook_event_name"] = "PreToolUse",
-            ["tool_name"] = "Bash",
-            ["tool_input"] = new JsonObject { ["command"] = command },
-            ["cwd"] = cwd,
-        };
-        return ClaudeHooks.PreToolUse(input.ToJsonString()) is { } output
+        ["hook_event_name"] = "PreToolUse",
+        ["tool_name"] = "Bash",
+        ["tool_input"] = new JsonObject { ["command"] = command },
+        ["cwd"] = cwd,
+    }.ToJsonString();
+
+    /// <summary>The reason the hook asks with for a command of <paramref name="cwd"/>, or null when it lets it run.</summary>
+    private static string? Ask(string command, string cwd) =>
+        ClaudeHooks.PreToolUse(HookInput(command, cwd)) is { } output
             ? JsonNode.Parse(output)!["hookSpecificOutput"]!["permissionDecisionReason"]!.GetValue<string>()
             : null;
-    }
 
     [Theory]
     [Trait("AC", "guard.other-repo-rules")]
