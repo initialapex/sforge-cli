@@ -51,22 +51,27 @@ public static class ClaudeHooks
         }
     }
 
-    /// <summary>Builds the guard context from the folder where the command runs.</summary>
+    /// <summary>
+    /// Builds the guard context from the folder where the command runs. Settings that cannot be read are part of the
+    /// context, not an exception: the exception would lose the findings of the whole line and let it run.
+    /// </summary>
     public static GuardContext ContextFor(string? cwd)
     {
-        if (string.IsNullOrEmpty(cwd))
+        var defaults = new GuardContext(new SforgeConfig().ProtectedBranches, null);
+        if (string.IsNullOrEmpty(cwd) || RepoLocation.Find(cwd) is not { } location)
         {
-            return new GuardContext(new SforgeConfig().ProtectedBranches, null);
+            return defaults;
         }
 
-        var location = RepoLocation.Find(cwd);
-        if (location is null)
+        var context = defaults with { CurrentBranch = new GitRunner(cwd).CurrentBranch() };
+        try
         {
-            return new GuardContext(new SforgeConfig().ProtectedBranches, null);
+            return context with { ProtectedBranches = SforgeConfig.Locate(location).ProtectedBranches };
         }
-
-        var config = SforgeConfig.Locate(location);
-        return new GuardContext(config.ProtectedBranches, new GitRunner(cwd).CurrentBranch());
+        catch (Exception e) when (e is JsonException or InvalidDataException or IOException or UnauthorizedAccessException)
+        {
+            return context with { SettingsError = e.Message };
+        }
     }
 
     public static string AskJson(IReadOnlyList<GuardFinding> findings)

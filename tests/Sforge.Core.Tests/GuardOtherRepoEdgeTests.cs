@@ -1,4 +1,7 @@
+using System.Text.Json.Nodes;
+using Sforge.Core.Config;
 using Sforge.Core.Guard;
+using Sforge.Core.Hooks;
 
 namespace Sforge.Core.Tests;
 
@@ -157,4 +160,52 @@ public sealed class GuardOtherRepoEdgeTests : IDisposable
     [InlineData("git commit -m \"a > b\" && git push origin feat/x", false)]
     public void TheSessionRepository_IsReadTheSameWay(string command, bool asks) =>
         Assert.Equal(asks, Rules(command, onDevelop: "A").Contains("git-push-protected"));
+
+    /// <summary>The reason the hook asks with for a command of <paramref name="cwd"/>, or null when it lets it run.</summary>
+    private static string? Ask(string command, string cwd)
+    {
+        var input = new JsonObject
+        {
+            ["hook_event_name"] = "PreToolUse",
+            ["tool_name"] = "Bash",
+            ["tool_input"] = new JsonObject { ["command"] = command },
+            ["cwd"] = cwd,
+        };
+        return ClaudeHooks.PreToolUse(input.ToJsonString()) is { } output
+            ? JsonNode.Parse(output)!["hookSpecificOutput"]!["permissionDecisionReason"]!.GetValue<string>()
+            : null;
+    }
+
+    [Theory]
+    [Trait("AC", "guard.other-repo-rules")]
+    [InlineData("""{ "version": 2 }""")]
+    [InlineData("""{ "version": 1, "baseBranch": "dev", "baseBranch": "dev" }""")]
+    [InlineData("<<<<<<< HEAD")]
+    public void SettingsThatCannotBeRead_AskAndLoseNoFinding(string settings)
+    {
+        using var session = new TempRepo();
+        using var other = new TempRepo();
+        session.Git.Run("checkout", "-q", "-b", "feat/a");
+        other.Git.Run("checkout", "-q", "-b", "feat/b");
+        File.WriteAllText(SforgeConfig.PathFor(other.Root), settings);
+        var b = other.Root.Replace('\\', '/');
+
+        foreach (var push in new[] { $"git -C {b} push", $"cd {b} && git push origin HEAD", $"git -C {b} push origin dev" })
+        {
+            var reason = Ask(push, session.Root);
+            Assert.Contains("git-push-protected", reason);
+            Assert.Contains("cannot be read", reason);
+            Assert.Contains(SforgeConfig.FileName, reason);
+        }
+
+        Assert.Contains("'develop'", Ask($"git -C {b} push origin develop", session.Root));
+        Assert.Contains("git-push-force", Ask($"git -C {b} push --force origin feat/b", session.Root));
+        Assert.Contains("gh-pr-merge", Ask($"cd {b} && git push && gh pr merge 3 --merge", session.Root));
+
+        // The broken file is the session's own here.
+        Assert.Contains("cannot be read", Ask("git push", other.Root));
+        Assert.Contains("gh-pr-merge", Ask("gh pr merge 3; git push", other.Root));
+        Assert.Null(Ask("git status", other.Root));
+        Assert.Null(Ask("git stash push", other.Root));
+    }
 }

@@ -8,6 +8,9 @@ public sealed record GuardContext(IReadOnlyList<string> ProtectedBranches, strin
 {
     /// <summary>False when the command line does not tell which repository the command acts on.</summary>
     public bool RepositoryKnown { get; init; } = true;
+
+    /// <summary>Why the settings of the repository cannot be read; its protected branches are then not known.</summary>
+    public string? SettingsError { get; init; }
 }
 
 /// <summary>One reason why a command needs the developer's confirmation.</summary>
@@ -219,6 +222,10 @@ public static partial class GuardRules
             {
                 findings.Add(UnknownRepository);
             }
+            else if (context.SettingsError is not null)
+            {
+                findings.Add(UnreadableSettings(context.SettingsError));
+            }
 
             return;
         }
@@ -268,11 +275,18 @@ public static partial class GuardRules
             {
                 findings.Add(new("git-push-protected", $"Pushes to the protected branch '{branch}'."));
             }
+            else if (context.SettingsError is not null)
+            {
+                findings.Add(UnreadableSettings(context.SettingsError));
+            }
         }
     }
 
     private static GuardFinding UnknownRepository { get; } = new("git-push-protected",
         "The guard cannot tell in which repository this push runs, so it may push a protected branch; write the folder as a plain path, or name the branch.");
+
+    private static GuardFinding UnreadableSettings(string error) => new("git-push-protected",
+        $"The settings of the repository this push runs in cannot be read, so it may push a protected branch; repair the file. ({error})");
 
     private static bool LooksLikeTag(string name) =>
         FinalVersionTag().IsMatch(name) || PreReleaseTag().IsMatch(name);
