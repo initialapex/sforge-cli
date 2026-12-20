@@ -19,6 +19,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="GuardOddLines.json" LogicalName="GuardOddLines.json" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\Sforge.Core\Sforge.Core.csproj" />
     <!-- GitHookEndToEndTests runs the sforge.exe copied next to the tests. Sforge.Cli is self-contained for win-x64
          in Release (for publishing), and a project reference copies its apphost but not the runtime, so the copy
