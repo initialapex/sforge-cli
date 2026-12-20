@@ -9,7 +9,11 @@ namespace Sforge.Core.Guard;
 /// </summary>
 public static class CommandLine
 {
-    public static IReadOnlyList<IReadOnlyList<string>> Split(string commandLine)
+    public static IReadOnlyList<IReadOnlyList<string>> Split(string commandLine) =>
+        Words(commandLine).Select(Normalize).Where(c => c.Count > 0).ToList();
+
+    /// <summary>The commands with every word they were written with, such as a leading assignment.</summary>
+    internal static List<IReadOnlyList<string>> Words(string commandLine)
     {
         var commands = new List<IReadOnlyList<string>>();
         var words = new List<string>();
@@ -94,11 +98,11 @@ public static class CommandLine
         }
 
         EndCommand();
-        return commands.Select(Normalize).Where(c => c.Count > 0).ToList();
+        return commands;
     }
 
     /// <summary>Drops leading environment assignments and the PowerShell call operator.</summary>
-    private static IReadOnlyList<string> Normalize(IReadOnlyList<string> words)
+    internal static IReadOnlyList<string> Normalize(IReadOnlyList<string> words)
     {
         var start = 0;
         while (start < words.Count

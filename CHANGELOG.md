@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.6.1 (2026-12-20)
+
+### Fixes
+
+- judge a push by the repository it acts on (#36)
+
 ## v0.6.0 (2026-12-19)
 
 ### Features

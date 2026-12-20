@@ -90,6 +90,8 @@ public class GuardRulesTests
         Assert.Contains("git-push-protected", Rules("git status; git push origin main"));
         Assert.Contains("git-push-protected", Rules("git fetch\ngit push origin main"));
         Assert.Contains("gh-pr-merge", Rules("cd repo; if ($?) { gh pr merge 3 }"));
+        Assert.Contains("git-push-protected", Rules("(git push origin develop)"));
+        Assert.Contains("git-push-protected", Rules("(cd repo && echo $(date)); git push origin main"));
     }
 
     [Fact]

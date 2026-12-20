@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Sforge.Core.Config;
@@ -42,11 +43,7 @@ public static class ClaudeHooks
                 return null;
             }
 
-            // Only a push needs the repository context (current branch, protected branches).
-            var context = command.Contains("push", StringComparison.OrdinalIgnoreCase)
-                ? ContextFor(cwd)
-                : new GuardContext(new SforgeConfig().ProtectedBranches, null);
-            var findings = GuardRules.Classify(command, context);
+            var findings = GuardRules.Classify(command, cwd, ContextFor, toolName == "Bash" ? ShellKind.Bash : ShellKind.PowerShell);
             return findings.Count == 0 ? null : AskJson(findings);
         }
         catch (Exception)
@@ -55,22 +52,35 @@ public static class ClaudeHooks
         }
     }
 
-    /// <summary>Builds the guard context from the folder where the command runs.</summary>
+    /// <summary>
+    /// Builds the guard context from the folder where the command runs. Settings that cannot be read are part of the
+    /// context, not an exception: the exception would lose the findings of the whole line and let it run.
+    /// </summary>
     public static GuardContext ContextFor(string? cwd)
     {
-        if (string.IsNullOrEmpty(cwd))
+        var context = new GuardContext(new SforgeConfig().ProtectedBranches, null);
+        try
         {
-            return new GuardContext(new SforgeConfig().ProtectedBranches, null);
-        }
+            if (string.IsNullOrEmpty(cwd))
+            {
+                return context;
+            }
 
-        var location = RepoLocation.Find(cwd);
-        if (location is null)
+            // Git also pushes from a .git folder and from a bare repository, which have no top folder to find. From a
+            // folder outside every repository it pushes nothing.
+            if (RepoLocation.Find(cwd) is not { } location)
+            {
+                return context with { RepositoryKnown = !new GitRunner(cwd).TryRun("rev-parse", "--git-dir").Success };
+            }
+
+            context = context with { CurrentBranch = new GitRunner(cwd).CurrentBranch() };
+            return context with { ProtectedBranches = SforgeConfig.Locate(location).ProtectedBranches };
+        }
+        catch (Exception e) when (e is JsonException or InvalidDataException or IOException or UnauthorizedAccessException or Win32Exception)
         {
-            return new GuardContext(new SforgeConfig().ProtectedBranches, null);
+            // Win32Exception: git cannot start in a folder that this user may not open.
+            return context with { SettingsError = e.Message };
         }
-
-        var config = SforgeConfig.Locate(location);
-        return new GuardContext(config.ProtectedBranches, new GitRunner(cwd).CurrentBranch());
     }
 
     public static string AskJson(IReadOnlyList<GuardFinding> findings)
