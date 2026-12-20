@@ -1,15 +1,19 @@
 namespace Sforge.Core.Guard;
 
 /// <summary>
-/// The folder a command of a line runs in, followed through <c>cd</c> and <c>git -C</c>. Only the text of the line is
-/// read: a folder that a variable or a substitution decides is not <see cref="Known"/>.
+/// A folder that a command may run in. Only the text of the line is read: a folder that a variable or a substitution
+/// decides is not <see cref="Known"/>, and neither is one that cannot be looked at without waiting for another machine.
 /// </summary>
 public sealed record ShellFolder(string? Path, bool Known = true)
 {
     public static ShellFolder Unknown { get; } = new(null, Known: false);
 
-    /// <summary>The folder that <c>popd</c> returns to, with its own <see cref="Pushed"/>.</summary>
-    public ShellFolder? Pushed { get; init; }
+    /// <summary>False for a folder that is not on disk; a shell does not enter it.</summary>
+    public bool Exists => Path is null || Directory.Exists(Path);
+
+    /// <summary>True for the commands that change the folder of a shell, in bash or in PowerShell.</summary>
+    public static bool IsMove(string program) =>
+        program is "cd" or "chdir" or "pushd" or "set-location" or "sl" or "push-location";
 
     /// <summary>The folder after <paramref name="text"/>, an argument of <c>cd</c> or <c>git -C</c>, is entered from this one.</summary>
     public ShellFolder Enter(string text)
@@ -19,7 +23,9 @@ public sealed record ShellFolder(string? Path, bool Known = true)
             return this;
         }
 
-        if (text == "-" || text.IndexOfAny(['$', '`', '%', '*', '?']) >= 0)
+        // pushd +1 goes back, and Windows drops a dot or a blank at the end of a name where a shell does not.
+        if (text[0] == '+' || text == "-" || text.IndexOfAny(['$', '`', '%', '*', '?', '[']) >= 0
+            || text.Split('/', '\\').Any(name => name is not ("" or "." or "..") && name[^1] is '.' or ' '))
         {
             return Unknown;
         }
@@ -42,17 +48,20 @@ public sealed record ShellFolder(string? Path, bool Known = true)
 
         if (!System.IO.Path.IsPathFullyQualified(target))
         {
-            if (Path is null)
+            target = Path is null ? target : System.IO.Path.Combine(Path, target);
+            if (!System.IO.Path.IsPathFullyQualified(target))
             {
                 return Unknown;
             }
-
-            target = System.IO.Path.Combine(Path, target);
         }
 
         try
         {
-            return new ShellFolder(System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(target)));
+            // A UNC or device path is never looked at: a host that does not answer holds the hook until it times out.
+            var full = System.IO.Path.GetFullPath(target);
+            return full.StartsWith(@"\\", StringComparison.Ordinal)
+                ? Unknown
+                : new ShellFolder(System.IO.Path.TrimEndingDirectorySeparator(full));
         }
         catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
         {
@@ -60,7 +69,7 @@ public sealed record ShellFolder(string? Path, bool Known = true)
         }
     }
 
-    /// <summary>The folder after a <c>cd</c> command with <paramref name="args"/>; a folder that does not exist is not entered.</summary>
+    /// <summary>The folder that a <c>cd</c> with <paramref name="args"/> names, whether it exists or not.</summary>
     public ShellFolder ChangeTo(IReadOnlyList<string> args)
     {
         // Options are PowerShell's -Path and -LiteralPath, bash's --, and cmd's /d before the folder.
@@ -70,19 +79,10 @@ public sealed record ShellFolder(string? Path, bool Known = true)
             folders.RemoveAt(0);
         }
 
-        if (folders.Count != 1)
-        {
-            return Unknown;
-        }
-
-        var entered = Enter(folders[0]);
-        return entered.Known && !Directory.Exists(entered.Path) ? this : entered with { Pushed = Pushed };
+        return folders.Count == 1 ? Enter(folders[0]) : Unknown;
     }
 
     /// <summary>True for a PowerShell option of <c>Set-Location</c> and <c>Push-Location</c> whose value is not the folder.</summary>
     private static bool TakesValue(string option) =>
-        option.StartsWith('-')
-        && option[1..].ToLowerInvariant() is "stackname" or "erroraction" or "ea" or "errorvariable" or "ev"
-            or "warningaction" or "wa" or "warningvariable" or "wv" or "informationaction" or "infa"
-            or "informationvariable" or "iv" or "outvariable" or "ov" or "outbuffer" or "ob" or "pipelinevariable" or "pv";
+        option.ToLowerInvariant() is "-stackname" or "-erroraction" or "-ea";
 }

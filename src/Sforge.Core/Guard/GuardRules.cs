@@ -40,45 +40,156 @@ public static partial class GuardRules
     public static bool MayMatch(string commandLine) =>
         TriggerWords.Any(w => commandLine.Contains(w, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>
+    /// The most folders whose repository is read for one line; a line with more asks. Each one starts git several
+    /// times, and a hook that runs into its time limit lets the command run.
+    /// </summary>
+    internal const int MaxFolders = 5;
+
     public static IReadOnlyList<GuardFinding> Classify(string commandLine, GuardContext context) =>
         Classify(commandLine, null, _ => context);
 
     /// <summary>
-    /// Classifies a line that runs in <paramref name="cwd"/>. A push is judged by the repository it acts on: the folder
-    /// is followed through <c>cd</c> and <c>git -C</c>, and <paramref name="contextOf"/>, called only for a push, reads
-    /// the context of a folder. A push with more than one possible folder is judged in each of them.
+    /// Classifies a line that runs in <paramref name="cwd"/>; <paramref name="contextOf"/> reads the context of a folder
+    /// and is called only for a line with a push. The folder of a push is followed through a line that every shell reads
+    /// in one way (<see cref="PlainLine"/>). In any other line a push counts in the session's folder, as
+    /// <see cref="ClassifyInSession"/> judges it, and in every folder that the line names.
     /// </summary>
-    public static IReadOnlyList<GuardFinding> Classify(string commandLine, string? cwd, Func<string?, GuardContext> contextOf)
+    public static IReadOnlyList<GuardFinding> Classify(
+        string commandLine, string? cwd, Func<string?, GuardContext> contextOf, ShellKind shell = ShellKind.Unknown)
     {
-        var findings = new List<GuardFinding>();
-        var trail = new ShellTrail(new ShellFolder(cwd));
-
-        GuardContext ContextIn(ShellFolder target)
+        if (!commandLine.Contains("push", StringComparison.OrdinalIgnoreCase))
         {
-            if (target.Known)
-            {
-                return contextOf(target.Path);
-            }
-
-            // The repository may be the session's or any other: the protected branches of both count.
-            var session = contextOf(cwd);
-            return session with
-            {
-                ProtectedBranches = [.. session.ProtectedBranches.Union(new SforgeConfig().ProtectedBranches)],
-                CurrentBranch = null,
-                RepositoryKnown = false,
-            };
+            return ClassifyInSession(commandLine, new GuardContext(new SforgeConfig().ProtectedBranches, null));
         }
 
-        foreach (var step in CommandLine.Steps(commandLine))
+        var findings = new List<GuardFinding>();
+        var session = new ShellFolder(cwd);
+        var seen = new List<IReadOnlyList<string>>();
+        ClassifyCommands(commandLine, seen.Add, findings);
+        var pushes = PlainLine.Pushes(commandLine, session, shell);
+        if (pushes is null && seen.Count > 0)
         {
-            var folders = trail.Follow(step);
-            if (step.Words.Count == 0)
+            var named = FoldersNamedIn(commandLine, session);
+            pushes = [.. seen.Select(args => new GuardedPush(args, named))];
+        }
+
+        var contexts = new Dictionary<ShellFolder, GuardContext>();
+        foreach (var (args, folders) in pushes ?? [])
+        {
+            var clean = Clean(args);
+            foreach (var folder in folders)
             {
-                continue;
+                if (!contexts.TryGetValue(folder, out var context))
+                {
+                    if (contexts.Count == MaxFolders)
+                    {
+                        findings.Add(TooManyFolders);
+                        break;
+                    }
+
+                    contexts[folder] = context = folder.Known ? contextOf(folder.Path) : AnyRepository(contextOf(cwd));
+                }
+
+                ClassifyPush(args, context, findings);
+                ClassifyPush(clean, context, findings);
+            }
+        }
+
+        return findings.Distinct().ToList();
+    }
+
+    /// <summary>Judges every command of the line by one context, wherever the line goes.</summary>
+    public static IReadOnlyList<GuardFinding> ClassifyInSession(string commandLine, GuardContext context)
+    {
+        var findings = new List<GuardFinding>();
+        ClassifyCommands(commandLine, args => ClassifyPush(args, context, findings), findings);
+        return findings;
+    }
+
+    /// <summary>The repository may be the session's or any other: the protected branches of both count.</summary>
+    private static GuardContext AnyRepository(GuardContext session) => session with
+    {
+        ProtectedBranches = [.. session.ProtectedBranches.Union(new SforgeConfig().ProtectedBranches)],
+        CurrentBranch = null,
+        RepositoryKnown = false,
+    };
+
+    /// <summary>
+    /// The session's folder and those of every <c>cd</c> and git option in the line, in whatever construct they stand
+    /// and whether they run or not. A folder that is not on disk may be made by the line itself, so it is not known.
+    /// Stops after one more than <see cref="MaxFolders"/>.
+    /// </summary>
+    private static List<ShellFolder> FoldersNamedIn(string commandLine, ShellFolder session)
+    {
+        List<ShellFolder> folders = [session];
+        var tried = new HashSet<(string, int)>();
+        foreach (var words in CommandLine.Words(commandLine))
+        {
+            for (var i = 0; i < words.Count && folders.Count <= MaxFolders; i++)
+            {
+                // The program can stand behind an opening sign, as in x=$(cd.
+                var program = CommandLine.ProgramName(words[i][(words[i].LastIndexOfAny(['(', '{', '`', '"', '=']) + 1)..]);
+                if (program != "git" && !ShellFolder.IsMove(program))
+                {
+                    continue;
+                }
+
+                // No folder stands further from its command than this; a line of 50,000 times "cd" stays cheap.
+                var args = Clean([.. words.Skip(i + 1).Take(16)]);
+                if (tried.Add((program + ' ' + string.Join('\n', args), folders.Count)))
+                {
+                    var named = folders.Select(f => program == "git" ? ReadGitGlobalOptions(args, f).Folder : f.ChangeTo(args))
+                        .Where(f => f.Exists).ToList();
+                    folders = [.. folders.Union(named.Count > 0 ? named : [ShellFolder.Unknown])];
+                }
+            }
+        }
+
+        return folders;
+    }
+
+    [GeneratedRegex(@"^(?:\d|(?<word>[^<>]*?)[&*]?)[<>]+&?(?<target>.*)$", RegexOptions.Singleline)]
+    private static partial Regex Redirect();
+
+    /// <summary>What can close a group around a command and then stands at the end of its last word.</summary>
+    private static readonly char[] ClosingSigns = [')', '}', '`'];
+
+    /// <summary>The arguments without redirects, a comment, and the signs that close a group around the command.</summary>
+    private static List<string> Clean(IReadOnlyList<string> args)
+    {
+        var kept = new List<string>();
+        for (var i = 0; i < args.Count; i++)
+        {
+            var word = args[i];
+            if (word.StartsWith('#'))
+            {
+                break;
             }
 
-            var words = UnwrapInterpreter(step.Words);
+            if (Redirect().Match(word) is { Success: true } redirect)
+            {
+                // "> log" is two words, and "main>log" holds an argument.
+                i += redirect.Groups["target"].Length == 0 ? 1 : 0;
+                word = redirect.Groups["word"].Value;
+            }
+
+            word = word.Contains('(') ? word : word.TrimEnd(ClosingSigns);
+            if (word.Length > 0)
+            {
+                kept.Add(word);
+            }
+        }
+
+        return kept;
+    }
+
+    /// <summary>Applies the rules to every command; a push goes to <paramref name="onPush"/> with its arguments.</summary>
+    private static void ClassifyCommands(string commandLine, Action<List<string>> onPush, List<GuardFinding> findings)
+    {
+        foreach (var command in CommandLine.Split(commandLine))
+        {
+            var words = UnwrapInterpreter(command);
             if (words.Count == 0)
             {
                 continue;
@@ -89,11 +200,7 @@ public static partial class GuardRules
             switch (program)
             {
                 case "git":
-                    foreach (var folder in folders)
-                    {
-                        ClassifyGit(args, folder, ContextIn, findings);
-                    }
-
+                    ClassifyGit(args, onPush, findings);
                     break;
                 case "gh":
                     ClassifyGh(args, findings);
@@ -122,24 +229,22 @@ public static partial class GuardRules
                     break;
             }
         }
-
-        return findings.Distinct().ToList();
     }
 
-    private static void ClassifyGit(List<string> args, ShellFolder folder, Func<ShellFolder, GuardContext> contextIn, List<GuardFinding> findings)
+    private static void ClassifyGit(List<string> args, Action<List<string>> onPush, List<GuardFinding> findings)
     {
-        var (index, target) = ReadGitGlobalOptions(args, folder);
+        var index = ReadGitGlobalOptions(args, ShellFolder.Unknown).Index;
         if (index >= args.Count)
         {
             return;
         }
 
-        var sub = args[index];
+        var sub = args[index].TrimEnd(ClosingSigns);
         var rest = args.Skip(index + 1).ToList();
         switch (sub)
         {
             case "push":
-                ClassifyPush(rest, contextIn(target), findings);
+                onPush(rest);
                 break;
             case "branch":
                 var force = rest.Contains("-D")
@@ -154,17 +259,16 @@ public static partial class GuardRules
     }
 
     /// <summary>Reads the git options before the subcommand: its index, and the folder that <c>-C</c> makes git act in.</summary>
-    private static (int Index, ShellFolder Folder) ReadGitGlobalOptions(List<string> args, ShellFolder folder)
+    internal static (int Index, ShellFolder Folder) ReadGitGlobalOptions(IReadOnlyList<string> args, ShellFolder folder)
     {
         var i = 0;
         while (i < args.Count && args[i].StartsWith('-'))
         {
-            var name = args[i].Split('=')[0];
-            if (name == "-C" && i + 1 < args.Count)
+            if (args[i] == "-C" && i + 1 < args.Count)
             {
                 folder = folder.Enter(args[i + 1]);
             }
-            else if (name is "--git-dir" or "--work-tree")
+            else if (args[i].Split('=')[0] is "--git-dir" or "--work-tree")
             {
                 folder = ShellFolder.Unknown;
             }
@@ -175,7 +279,7 @@ public static partial class GuardRules
         return (i, folder);
     }
 
-    private static void ClassifyPush(List<string> args, GuardContext context, List<GuardFinding> findings)
+    private static void ClassifyPush(IReadOnlyList<string> args, GuardContext context, List<GuardFinding> findings)
     {
         var positional = new List<string>();
         for (var i = 0; i < args.Count; i++)
@@ -285,6 +389,9 @@ public static partial class GuardRules
     private static GuardFinding UnknownRepository { get; } = new("git-push-protected",
         "The guard cannot tell in which repository this push runs, so it may push a protected branch; write the folder as a plain path, or name the branch.");
 
+    private static GuardFinding TooManyFolders { get; } = new("git-push-protected",
+        $"The line names more than {MaxFolders} folders, too many to check the repository of each push; split the line.");
+
     private static GuardFinding UnreadableSettings(string error) => new("git-push-protected",
         $"The settings of the repository this push runs in cannot be read, so it may push a protected branch; repair the file. ({error})");
 
@@ -382,7 +489,7 @@ public static partial class GuardRules
     /// Turns <c>python espefuse.py burn_efuse</c> or <c>python -m espefuse burn_efuse</c> into
     /// <c>espefuse burn_efuse</c>, so the tool rules see the real program.
     /// </summary>
-    private static IReadOnlyList<string> UnwrapInterpreter(IReadOnlyList<string> words)
+    internal static IReadOnlyList<string> UnwrapInterpreter(IReadOnlyList<string> words)
     {
         var program = CommandLine.ProgramName(words[0]);
         if (program is not ("python" or "python3" or "py"))

@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Sforge.Core.Config;
@@ -42,7 +43,7 @@ public static class ClaudeHooks
                 return null;
             }
 
-            var findings = GuardRules.Classify(command, cwd, ContextFor);
+            var findings = GuardRules.Classify(command, cwd, ContextFor, toolName == "Bash" ? ShellKind.Bash : ShellKind.PowerShell);
             return findings.Count == 0 ? null : AskJson(findings);
         }
         catch (Exception)
@@ -57,19 +58,20 @@ public static class ClaudeHooks
     /// </summary>
     public static GuardContext ContextFor(string? cwd)
     {
-        var defaults = new GuardContext(new SforgeConfig().ProtectedBranches, null);
-        if (string.IsNullOrEmpty(cwd) || RepoLocation.Find(cwd) is not { } location)
-        {
-            return defaults;
-        }
-
-        var context = defaults with { CurrentBranch = new GitRunner(cwd).CurrentBranch() };
+        var context = new GuardContext(new SforgeConfig().ProtectedBranches, null);
         try
         {
+            if (string.IsNullOrEmpty(cwd) || RepoLocation.Find(cwd) is not { } location)
+            {
+                return context;
+            }
+
+            context = context with { CurrentBranch = new GitRunner(cwd).CurrentBranch() };
             return context with { ProtectedBranches = SforgeConfig.Locate(location).ProtectedBranches };
         }
-        catch (Exception e) when (e is JsonException or InvalidDataException or IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is JsonException or InvalidDataException or IOException or UnauthorizedAccessException or Win32Exception)
         {
+            // Win32Exception: git cannot start in a folder that this user may not open.
             return context with { SettingsError = e.Message };
         }
     }

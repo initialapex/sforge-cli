@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json.Nodes;
 using Sforge.Core.Config;
 using Sforge.Core.Guard;
@@ -6,12 +7,13 @@ using Sforge.Core.Hooks;
 namespace Sforge.Core.Tests;
 
 /// <summary>
-/// How the guard follows a line to the folder of a push where the text of a <c>cd</c> is not the whole story: it may
-/// not run, it may not last, or it is not a command at all. A is the session's folder, B another one.
+/// How the guard judges a push where the text of a <c>cd</c> is not the whole story. A plain line is followed from folder
+/// to folder; in any other line a push counts in the session's folder and in every folder that the line names. A is the
+/// session's folder, B and C are others, and D does not exist.
 /// </summary>
 public sealed class GuardOtherRepoEdgeTests : IDisposable
 {
-    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("sforge-guard-");
+    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("sforge guard-");
 
     public GuardOtherRepoEdgeTests()
     {
@@ -24,142 +26,196 @@ public sealed class GuardOtherRepoEdgeTests : IDisposable
 
     private string Folder(string name) => Path.Combine(_root.FullName, name);
 
+    /// <summary>The folders are written relative to A, because their full path holds a blank; {Bq} is that path.</summary>
     private string Fill(string command) => command
+        .Replace("{Bq}", Folder("B").Replace('\\', '/'))
         .Replace("{Bw}", Folder("B"))
-        .Replace("{A}", Folder("A").Replace('\\', '/'))
-        .Replace("{B}", Folder("B").Replace('\\', '/'))
-        .Replace("{C}", Folder("C").Replace('\\', '/'));
+        .Replace("{A}", "../A")
+        .Replace("{B}", "../B")
+        .Replace("{C}", "../C")
+        .Replace("{D}", "../D");
 
-    /// <summary>The rules that ask when only the repository in <paramref name="onDevelop"/> sits on develop.</summary>
-    private string[] Rules(string command, string onDevelop) =>
+    private IReadOnlyList<GuardFinding> Findings(string command, string onDevelop, ShellKind shell, List<string?>? read = null) =>
         GuardRules.Classify(Fill(command), Folder("A"), folder =>
-                new GuardContext(["develop", "main"], folder == Folder(onDevelop) ? "develop" : "feat/x"))
-            .Select(f => f.Rule).ToArray();
+        {
+            read?.Add(folder);
+            return ContextOf(folder, onDevelop);
+        }, shell);
 
-    [Theory]
-    [Trait("AC", "guard.leaves-session-repo")]
-    [InlineData("cat > s.sh <<EOF\ncd {B}\nEOF\ngit push")]
-    [InlineData("cat > s.sh <<'EOF'\ncd {B}\nEOF\ngit push")]
-    [InlineData("cat > s.sh <<\"EOF\"\r\ncd {B}\r\nEOF\r\ngit push")]
-    [InlineData("cat > s.sh <<-EOF\n\tcd {B}\n\tEOF\ngit push")]
-    [InlineData("cat <<EOF > s.sh && git push\ncd {B}\nEOF")]
-    [InlineData("cat <<A <<'B' # two\ncd {B}\nA\ncd {B}\nB\ngit push")]
-    [InlineData("git commit -m \"$(cat <<'EOF'\nuse \"x\ncd {B}\ny\" here\nEOF\n)\" && git push")]
-    [InlineData("git commit -m \"$(cat <<'EOF'\na 5\" screen\nEOF\n)\" && git push")]
-    [InlineData("git commit -m $(cat <<EOF\ncd {B}\nEOF\n); (cd {B}; ls ); git push")]
-    [InlineData("@'\nit's\ncd {B}\n'@ | Set-Content s.sh; git push")]
-    [InlineData("$text = @\"\nsay \"x\ncd {B}\n\"@\ngit push")]
-    [InlineData("# see notes; cd {B}\ngit push")]
-    [InlineData("ls # don't; cd {B}\ngit push")]
-    [InlineData("<#\ncd {B}\n#>\ngit push")]
-    [InlineData("x=$(git fetch; cd {B}; pwd); git push")]
-    [InlineData("bash <<EOF\ncd {B}\nEOF\ngit push")]
-    public void ACdThatTheShellDoesNotRun_DoesNotMoveTheGuard(string command)
-    {
-        Assert.Contains("git-push-protected", Rules(command, onDevelop: "A"));
-        Assert.Empty(Rules(command, onDevelop: "B"));
-    }
+    private GuardContext ContextOf(string? folder, string onDevelop) =>
+        new(["develop", "main"], folder == Folder(onDevelop) ? "develop" : "feat/x");
 
-    [Theory]
-    [Trait("AC", "guard.leaves-session-repo")]
-    [InlineData("cd {B} | cat; git push")]
-    [InlineData("pushd {B} | cat; git push")]
-    [InlineData("test -d x && cd {B}; git push")]
-    [InlineData("test -d x || cd {B}; git push")]
-    [InlineData("test -d x && pushd {B}; git push")]
-    [InlineData("test -d x && cd {B} && ls; git push")]
-    [InlineData("test -d x && { cd {B}; ls; }; git push")]
-    [InlineData("root=$(git rev-parse x) && cd {B}; git push")]
-    [InlineData("if test -d x; then cd {B}; fi; git push")]
-    [InlineData("if test -d x; then ls; else cd {B}; fi\ngit push")]
-    [InlineData("if a; then ls; elif b; then cd {B}; fi && git push")]
-    [InlineData("if a; then if b; then cd {B}; fi; fi; git push")]
-    [InlineData("for d in x; do cd {B}; done; git push")]
-    [InlineData("case $x in\na)\ncd {B}\n;;\nesac\ngit push")]
-    [InlineData("if (Test-Path x) { Set-Location {Bw} }; git push")]
-    [InlineData("if (Test-Path x) { ls } else { Set-Location {Bw} }\ngit push")]
-    public void ACdThatMayNotRun_LeavesBothFolders(string command)
-    {
-        Assert.Contains("git-push-protected", Rules(command, onDevelop: "A"));
-        Assert.Contains("git-push-protected", Rules(command, onDevelop: "B"));
-        Assert.Empty(Rules(command, onDevelop: "C"));
-    }
+    /// <summary>True when the guard asks while only the repository in <paramref name="onDevelop"/> sits on develop.</summary>
+    private bool Asks(string command, string onDevelop, ShellKind shell = ShellKind.Bash) =>
+        Findings(command, onDevelop, shell).Count > 0;
 
     [Theory]
     [Trait("AC", "guard.leaves-session-repo")]
     [InlineData("cd {B} && git push")]
     [InlineData("cd {B}; git push")]
+    [InlineData("cd {B}\n\ngit push")]
+    [InlineData("cd \"{Bq}\"; git push")]
+    [InlineData("cd {B} &&\n  git push")]
     [InlineData("cd {B} || exit 1; git push")]
-    [InlineData("cd {B} || { echo no; exit 1; }; git push")]
     [InlineData("git fetch && cd {B} && git push")]
-    [InlineData("git fetch && cd {B} && git add . && git push 2>&1 | tail -3")]
+    [InlineData("git fetch; cd {B}; git push")]
     [InlineData("test -d x && cd {C}; cd {B}; git push")]
-    [InlineData("if cd {B}; then git push; fi")]
-    [InlineData("if test -d x; then cd {B}; git push; fi")]
-    [InlineData("if (Test-Path x) { Set-Location {Bw}; git push }")]
-    [InlineData("Set-Location {Bw} | Out-Null; git push")]
-    [InlineData("cat <<EOF\nx\nEOF\ncd {B}; git push")]
-    [InlineData("cat <<< EOF\ncd {B}; git push\nEOF")]
-    [InlineData("echo $((1<<4))\ncd {B}; git push")]
-    public void ACdThatRuns_MovesTheGuard(string command)
+    [InlineData("git fetch && cd {B} && git add . && git push 2>&1 | tail -3")]
+    [InlineData("cd {B} && dotnet test && git push")]
+    [InlineData("cd {B} && git add -A && git commit -m 'fix: \"x\" (y) $z' && git push && gh pr create --title 'a' --base develop")]
+    [InlineData("cd {B} && git add . && git commit -m \"$(cat <<'EOF'\nfix: it's \"x\n\ncd {A}\ngit push origin main\nEOF\n)\" && git push")]
+    [InlineData("git -C {B} push -u origin 2>&1 | tail -3")]
+    [InlineData("git -C {B} push > log.txt 2>&1")]
+    [InlineData("cd {B} > /dev/null && git push")]
+    [InlineData("cd {B} >/dev/null 2>&1; git push")]
+    [InlineData("cd {B} &>/dev/null; git push")]
+    [InlineData("pushd {B} >/dev/null; git push; popd")]
+    public void APlainLine_IsFollowedToTheFolderOfThePush(string command)
     {
-        Assert.Empty(Rules(command, onDevelop: "A"));
-        Assert.Contains("git-push-protected", Rules(command, onDevelop: "B"));
+        Assert.False(Asks(command, onDevelop: "A"));
+        Assert.True(Asks(command, onDevelop: "B"));
     }
 
     [Theory]
     [Trait("AC", "guard.leaves-session-repo")]
-    [InlineData("pushd {C}; test -d x && pushd {B}; popd; git push")]
+    [InlineData("Set-Location \"{Bw}\"; git push")]
+    [InlineData("Set-Location -LiteralPath '{Bw}'; git push")]
+    [InlineData("Set-Location ..\\B; git push 2>&1 | Select-Object -Last 3")]
+    [InlineData("Set-Location {B} 2>$null; git push")]
+    [InlineData("sl {B}; git push")]
+    [InlineData("cd \"{Bw}\\\"; git push")]
+    [InlineData("git -C \"{Bw}\" push")]
+    public void APlainLineOfPowerShell_IsFollowedToTheFolderOfThePush(string command)
+    {
+        Assert.False(Asks(command, onDevelop: "A", ShellKind.PowerShell));
+        Assert.True(Asks(command, onDevelop: "B", ShellKind.PowerShell));
+    }
+
+    [Theory]
+    [Trait("AC", "guard.leaves-session-repo")]
+    [InlineData("cd {B} | cat; git push")]
+    [InlineData("git status | cd {B} && git push")]
+    [InlineData("test -d x && cd {B}; git push")]
+    [InlineData("test -d x &&\ncd {B}\ngit push")]
+    [InlineData("test -d x || cd {B}; git push")]
+    [InlineData("test -d x && cd {B} && ls; git push")]
+    [InlineData("true || cd {B} && git push")]
+    [InlineData("cd {B} > no-such/log; git push")]
+    [InlineData("cd {B} 2>$null; git push")]
+    [InlineData("cd -P {B}; git push")]
+    [InlineData("npm run clean; cd {B}; git push")]
+    [InlineData("rm -rf {B}; cd {B}; git push")]
+    [InlineData("cd {B}; eval 'cd {A}'; git push")]
+    [InlineData("cd {B} && git switch develop && git push")]
+    [InlineData("Set-Location {B}; git push")]
+    [InlineData("CD {B}; git push")]
+    [InlineData("cd {B}\r\ngit push")]
+    [InlineData("echo a > x\\\ncd {B}\ngit push")]
+    [InlineData("if cd {B}; then git push; fi")]
+    [InlineData("(cd {B} && git push)")]
+    [InlineData("out=$(cd {B} && git push 2>&1); echo $out")]
+    [InlineData("X=1 && cd {B} && git push")]
+    [InlineData("cd {B} # go there\ngit push")]
+    [InlineData("git -C {B} push origin *>$null")]
+    [InlineData("cat > s.sh <<EOF\ncd {B}\nEOF\ngit push")]
+    public void AFolderThatIsNotCertain_CountsTogetherWithTheSessions(string command)
+    {
+        Assert.True(Asks(command, onDevelop: "A"));
+        Assert.True(Asks(command, onDevelop: "B"));
+        Assert.False(Asks(command, onDevelop: "C"));
+    }
+
+    [Theory]
+    [Trait("AC", "guard.leaves-session-repo")]
+    [InlineData("Set-Location /c/x; git push")]
+    [InlineData("cd {B} > /dev/null; git push")]
+    [InlineData("if ($false) { $h = @{ a = 1 }; Set-Location {B} }; git push")]
+    [InlineData("git commit -m \"it \u201d; cd {B}; echo \u201c\"; git push")]
+    public void AFormThatPowerShellReadsInItsOwnWay_CountsTheSessionsFolder(string command) =>
+        Assert.True(Asks(command, onDevelop: "A", ShellKind.PowerShell));
+
+    [Theory]
+    [Trait("AC", "guard.leaves-session-repo")]
     [InlineData("cd {B} || git push")]
     [InlineData("cd \"$DIR\" || git push")]
-    public void APushThatRunsWhereTheLineCameFrom_IsJudgedThere(string command) =>
-        Assert.Contains("git-push-protected", Rules(command, onDevelop: "A"));
+    [InlineData("pushd {B}; popd; git push")]
+    [InlineData("root=$( cd {B} && pwd ); git push")]
+    [InlineData("x=`git fetch; cd {B}; pwd`; git push")]
+    [InlineData("[ -d nope ] && \\\n cd {B}\ngit push")]
+    [InlineData("popd && cd {B}; git push")]
+    [InlineData("if false; then echo }; cd {B}; fi; git push")]
+    [InlineData("git -C={B} push")]
+    public void APushThatMayRunInTheSessionsFolder_IsJudgedThere(string command) =>
+        Assert.True(Asks(command, onDevelop: "A"));
 
     [Theory]
     [Trait("AC", "guard.leaves-session-repo")]
+    [InlineData("cat > s.sh <<'EOF'\ngit push origin main\nEOF\nbash s.sh")]
+    [InlineData("{ cat <<'EOF'\ngit push origin main\nEOF\n} | bash")]
+    [InlineData("$SHELL <<EOF\ngit push origin main\nEOF")]
+    [InlineData("source /dev/stdin <<EOF\ngit push origin main\nEOF")]
     [InlineData("bash <<EOF\ngit push origin develop\nEOF")]
-    [InlineData("cat <<'EOF' | ssh host bash\ngit push origin develop\nEOF")]
-    [InlineData("cat <<EOF\ngit push origin develop")]
-    [InlineData("git push origin \\#x develop")]
-    public void ACommandThatAShellStillReads_IsJudged(string command) =>
-        Assert.Contains("git-push-protected", Rules(command, onDevelop: "C"));
-
-    [Fact]
-    [Trait("AC", "guard.leaves-session-repo")]
-    public void AFindingOfBothFolders_IsNamedOnce() =>
-        Assert.Equal(["git-push-force"], Rules("test -d x && cd {B}; git push --force origin feat/x", onDevelop: "C"));
+    [InlineData("git commit -m Fix\\ #12 && git push origin main")]
+    [InlineData("echo $((1<<2))\ngit push origin main\n2")]
+    [InlineData("cd {B} && git push origin main")]
+    [InlineData("git commit -m \"$(cat <<'EOF'\na \"b\nEOF\n)\" && git push origin main")]
+    public void ANamedProtectedBranch_IsSeen(string command) => Assert.True(Asks(command, onDevelop: "C"));
 
     [Theory]
-    [Trait("AC", "guard.other-repo")]
-    [InlineData("git -C {B} push origin 2>&1")]
-    [InlineData("git -C {B} push origin > log.txt")]
-    [InlineData("git -C {B} push origin >>log.txt 2>> err.txt < /dev/null")]
-    [InlineData("git -C {B} push origin &> log.txt")]
-    [InlineData("git -C {B} push origin *>$null")]
-    [InlineData("cd {B} && git push origin 2>&1 | tail -3")]
-    [InlineData("cd {B} > /dev/null && git push")]
-    [InlineData("cd {B} >/dev/null 2>&1; git push")]
-    [InlineData("pushd {B}>/dev/null; git push")]
-    [InlineData("Set-Location {Bw} 2>$null; git push")]
-    [InlineData("Set-Location {Bw} -ErrorAction Stop; git push")]
-    [InlineData("Push-Location -StackName s -Path {Bw} -ea Stop; git push")]
-    [InlineData("cd {B} # go there\ngit push")]
-    [InlineData("cd \"{Bw}\\\"; git push")]
-    public void RedirectsOptionsAndComments_AreNotPartOfThePushOrItsFolder(string command)
+    [Trait("AC", "guard.other-repo-rules")]
+    [InlineData("git worktree add {D} main && git -C {D} push")]
+    [InlineData("git clone u {D} && git -C {D} push origin master")]
+    [InlineData("git clone u {D} && cd {D} && git push origin master")]
+    [InlineData("git -C {D} push origin master")]
+    public void ARepositoryThatIsNotOnDiskYet_IsJudgedByTheSessions(string command) =>
+        Assert.NotEmpty(GuardRules.Classify(Fill(command), Folder("A"), _ => new GuardContext(["master"], "master"), ShellKind.Bash));
+
+    [Theory]
+    [Trait("AC", "guard.unknown-folder")]
+    [InlineData(@"cd '\\192.0.2.1\x'; git push")]
+    [InlineData("cd //192.0.2.1/x && git push")]
+    [InlineData(@"git -C '\\192.0.2.1\x' push")]
+    [InlineData(@"git -C '\\.\pipe\x' push")]
+    [InlineData("if true; then cd //192.0.2.1/x; fi; git push")]
+    public void AFolderOnAnotherMachine_IsNotKnownAndNotLookedAt(string command)
     {
-        Assert.Contains("git-push-protected", Rules(command, onDevelop: "B"));
-        Assert.Empty(Rules(command, onDevelop: "A"));
+        // 192.0.2.1 never answers: one look at it takes 20 s.
+        var clock = Stopwatch.StartNew();
+        Assert.Contains(Findings(command, onDevelop: "C", ShellKind.Bash), f => f.Reason.Contains("cannot tell"));
+        Assert.InRange(clock.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(2));
     }
 
     [Theory]
     [Trait("AC", "guard.other-repo")]
     [InlineData("git push origin 2>&1", true)]
-    [InlineData("cd \"{Bw}\\\"; git push origin develop", true)]
-    [InlineData("cd \"{Bw}\\\" && git push origin develop", true)]
-    [InlineData("git commit -m \"a \\\"b\\\" ; git push origin develop\"", false)]
+    [InlineData("git push origin > log.txt", true)]
+    [InlineData("if true; then git push origin >>log.txt 2>> err.txt < /dev/null; fi", true)]
+    [InlineData("(git push origin)", true)]
+    [InlineData("git push origin main>log.txt", true)]
     [InlineData("git commit -m \"a > b\" && git push origin feat/x", false)]
-    public void TheSessionRepository_IsReadTheSameWay(string command, bool asks) =>
-        Assert.Equal(asks, Rules(command, onDevelop: "A").Contains("git-push-protected"));
+    [InlineData("git push origin feat/x 2>&1", false)]
+    public void ARedirect_IsNotPartOfThePush(string command, bool asks) => Assert.Equal(asks, Asks(command, onDevelop: "A"));
+
+    [Fact]
+    [Trait("AC", "guard.leaves-session-repo")]
+    public void AFindingOfBothFolders_IsNamedOnce() =>
+        Assert.Equal(["git-push-force"],
+            Findings("test -d x && cd {B}; git push --force origin feat/x", onDevelop: "C", ShellKind.Bash).Select(f => f.Rule));
+
+    [Theory]
+    [Trait("AC", "guard.other-repo")]
+    [InlineData("")]
+    [InlineData("x=1; ")]
+    public void ALineWithTooManyFolders_Asks(string start)
+    {
+        var folders = Enumerable.Range(0, 9).Select(i => _root.CreateSubdirectory($"r{i}").Name).ToList();
+        var read = new List<string?>();
+
+        var findings = Findings(start + string.Join("; ", folders.Select(f => $"git -C ../{f} push origin feat/x")), "C", ShellKind.Bash, read);
+
+        Assert.Contains(findings, f => f.Reason.Contains("folders"));
+        Assert.InRange(read.Count, 1, 6);
+    }
 
     /// <summary>The reason the hook asks with for a command of <paramref name="cwd"/>, or null when it lets it run.</summary>
     private static string? Ask(string command, string cwd)
