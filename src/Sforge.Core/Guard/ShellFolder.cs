@@ -8,6 +8,9 @@ public sealed record ShellFolder(string? Path, bool Known = true)
 {
     public static ShellFolder Unknown { get; } = new(null, Known: false);
 
+    /// <summary>The folder that <c>popd</c> returns to, with its own <see cref="Pushed"/>.</summary>
+    public ShellFolder? Pushed { get; init; }
+
     /// <summary>The folder after <paramref name="text"/>, an argument of <c>cd</c> or <c>git -C</c>, is entered from this one.</summary>
     public ShellFolder Enter(string text)
     {
@@ -49,7 +52,7 @@ public sealed record ShellFolder(string? Path, bool Known = true)
 
         try
         {
-            return new ShellFolder(System.IO.Path.GetFullPath(target));
+            return new ShellFolder(System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(target)));
         }
         catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
         {
@@ -61,7 +64,7 @@ public sealed record ShellFolder(string? Path, bool Known = true)
     public ShellFolder ChangeTo(IReadOnlyList<string> args)
     {
         // Options are PowerShell's -Path and -LiteralPath, bash's --, and cmd's /d before the folder.
-        var folders = args.Where(a => a == "-" || !a.StartsWith('-')).ToList();
+        var folders = args.Where((a, i) => a == "-" || !(a.StartsWith('-') || (i > 0 && TakesValue(args[i - 1])))).ToList();
         if (folders.Count > 1 && folders[0].Equals("/d", StringComparison.OrdinalIgnoreCase))
         {
             folders.RemoveAt(0);
@@ -73,6 +76,13 @@ public sealed record ShellFolder(string? Path, bool Known = true)
         }
 
         var entered = Enter(folders[0]);
-        return entered.Known && !Directory.Exists(entered.Path) ? this : entered;
+        return entered.Known && !Directory.Exists(entered.Path) ? this : entered with { Pushed = Pushed };
     }
+
+    /// <summary>True for a PowerShell option of <c>Set-Location</c> and <c>Push-Location</c> whose value is not the folder.</summary>
+    private static bool TakesValue(string option) =>
+        option.StartsWith('-')
+        && option[1..].ToLowerInvariant() is "stackname" or "erroraction" or "ea" or "errorvariable" or "ev"
+            or "warningaction" or "wa" or "warningvariable" or "wv" or "informationaction" or "infa"
+            or "informationvariable" or "iv" or "outvariable" or "ov" or "outbuffer" or "ob" or "pipelinevariable" or "pv";
 }

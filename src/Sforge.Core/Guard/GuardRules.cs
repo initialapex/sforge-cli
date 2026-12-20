@@ -43,14 +43,12 @@ public static partial class GuardRules
     /// <summary>
     /// Classifies a line that runs in <paramref name="cwd"/>. A push is judged by the repository it acts on: the folder
     /// is followed through <c>cd</c> and <c>git -C</c>, and <paramref name="contextOf"/>, called only for a push, reads
-    /// the context of a folder.
+    /// the context of a folder. A push with more than one possible folder is judged in each of them.
     /// </summary>
     public static IReadOnlyList<GuardFinding> Classify(string commandLine, string? cwd, Func<string?, GuardContext> contextOf)
     {
         var findings = new List<GuardFinding>();
-        var folder = new ShellFolder(cwd);
-        var pushed = new Stack<ShellFolder>();
-        var groups = new Stack<ShellFolder>();
+        var trail = new ShellTrail(new ShellFolder(cwd));
 
         GuardContext ContextIn(ShellFolder target)
         {
@@ -71,17 +69,9 @@ public static partial class GuardRules
 
         foreach (var step in CommandLine.Steps(commandLine))
         {
+            var folders = trail.Follow(step);
             if (step.Words.Count == 0)
             {
-                if (step.Opens)
-                {
-                    groups.Push(folder);
-                }
-                else
-                {
-                    folder = groups.Pop();
-                }
-
                 continue;
             }
 
@@ -95,18 +85,12 @@ public static partial class GuardRules
             var args = words.Skip(1).ToList();
             switch (program)
             {
-                case "cd" or "chdir" or "set-location" or "sl":
-                    folder = folder.ChangeTo(args);
-                    break;
-                case "pushd" or "push-location":
-                    pushed.Push(folder);
-                    folder = folder.ChangeTo(args);
-                    break;
-                case "popd" or "pop-location":
-                    folder = pushed.TryPop(out var before) ? before : ShellFolder.Unknown;
-                    break;
                 case "git":
-                    ClassifyGit(args, folder, ContextIn, findings);
+                    foreach (var folder in folders)
+                    {
+                        ClassifyGit(args, folder, ContextIn, findings);
+                    }
+
                     break;
                 case "gh":
                     ClassifyGh(args, findings);
@@ -136,7 +120,7 @@ public static partial class GuardRules
             }
         }
 
-        return findings;
+        return findings.Distinct().ToList();
     }
 
     private static void ClassifyGit(List<string> args, ShellFolder folder, Func<ShellFolder, GuardContext> contextIn, List<GuardFinding> findings)
