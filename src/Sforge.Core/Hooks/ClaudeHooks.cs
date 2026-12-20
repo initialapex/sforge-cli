@@ -66,10 +66,11 @@ public static class ClaudeHooks
                 return context;
             }
 
-            // Git also pushes from a .git folder and from a bare repository, which have no top folder to find.
+            // Git also pushes from a .git folder and from a bare repository, which have no top folder to find. From a
+            // folder outside every repository it pushes nothing.
             if (RepoLocation.Find(cwd) is not { } location)
             {
-                return context with { RepositoryKnown = false };
+                return context with { RepositoryKnown = !new GitRunner(cwd).TryRun("rev-parse", "--git-dir").Success };
             }
 
             context = context with { CurrentBranch = new GitRunner(cwd).CurrentBranch() };

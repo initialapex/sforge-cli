@@ -373,6 +373,7 @@ public sealed class GuardOtherRepoEdgeTests : IDisposable
     [InlineData("git --git-dir={A}/.git -C '{Bq}' push", ShellKind.Bash)]
     [InlineData("git --work-tree {A} -C '{Bq}' push origin HEAD", ShellKind.Bash)]
     [InlineData("cd {B} &>$null; git push", ShellKind.PowerShell)]
+    [InlineData("git -C {A}/.git --bare -C '{Bq}' push", ShellKind.Bash)]
     public void AnOptionThatKeepsThePushInTheSessionsRepository_Counts(string command, ShellKind shell) =>
         Assert.True(Asks(command, onDevelop: "A", shell));
 
@@ -386,7 +387,7 @@ public sealed class GuardOtherRepoEdgeTests : IDisposable
         }
 
         var closed = new DirectoryInfo(Folder("B"));
-        var rule = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.ListDirectory, AccessControlType.Deny);
+        var rule = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.ReadAndExecute, AccessControlType.Deny);
         var access = closed.GetAccessControl();
         access.AddAccessRule(rule);
         closed.SetAccessControl(access);
@@ -394,12 +395,44 @@ public sealed class GuardOtherRepoEdgeTests : IDisposable
         {
             Assert.True(Asks("cd {B}; git push", onDevelop: "A"));
             Assert.True(Asks("cd {B}; git push origin HEAD", onDevelop: "A"));
+
+            // The second cd fails too in a shell that stayed in A.
+            _root.CreateSubdirectory("deep");
+            Assert.True(Asks("cd {B}; cd ../deep; git push", onDevelop: "A"));
         }
         finally
         {
             access.RemoveAccessRule(rule);
             closed.SetAccessControl(access);
         }
+    }
+
+    /// <summary>The rules lose the last push behind the odd quote and see the two in the text instead.</summary>
+    [Fact]
+    [Trait("AC", "guard.leaves-session-repo")]
+    public void AMessageThatNamesPushes_DoesNotHideTheOneThatRuns()
+    {
+        const string Line = "git commit -m \"$(cat <<'EOF'\ndocs: say \"hi\ngit push origin feat/x\ngit push origin feat/y\nEOF\n)\" && ";
+
+        Assert.True(Asks(Line + "git push origin main", onDevelop: "C"));
+        Assert.True(Asks(Line + "git push", onDevelop: "A"));
+        Assert.False(Asks(Line + "git push", onDevelop: "C"));
+    }
+
+    /// <summary>A folder that holds several repositories is itself none: a push there does nothing.</summary>
+    [Theory]
+    [Trait("AC", "guard.other-repo")]
+    [InlineData("cd {repo} && python gen.py && git add . && git push")]
+    [InlineData("cd {repo} && git commit -F - <<'EOF'\nfix: a\nEOF\ngit push")]
+    [InlineData("(cd {repo} && git push)")]
+    public void ASessionOutsideEveryRepository_AsksOnlyForTheNamedOne(string line)
+    {
+        using var other = new TempRepo();
+        line = line.Replace("{repo}", other.Root.Replace('\\', '/'));
+
+        Assert.Contains("Pushes the current branch", Ask(line, _root.FullName));
+        other.Git.Run("checkout", "-q", "-b", "feat/b");
+        Assert.Null(Ask(line, _root.FullName));
     }
 
     /// <summary>Git pushes from a .git folder and from a bare repository too, which have no top folder.</summary>

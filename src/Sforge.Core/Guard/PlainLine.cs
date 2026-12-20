@@ -68,6 +68,7 @@ internal static partial class PlainLine
         }
 
         var pushes = new List<GuardedPush>();
+        var closed = new Dictionary<ShellFolder, bool>();
 
         // Where the current command runs, every folder of its and-or list, and where the shell is after that list.
         IReadOnlyList<ShellFolder> here = [start], seen = [start], after = [start];
@@ -114,7 +115,7 @@ internal static partial class PlainLine
                     return null;
                 }
 
-                IReadOnlyList<ShellFolder> moved = [.. here.Select(f => f.ChangeTo(args) is { Exists: true } to ? to : f).Distinct()];
+                IReadOnlyList<ShellFolder> moved = [.. here.SelectMany(f => Moved(f, args, closed)).Distinct()];
                 var piped = join == "|" || (i + 1 < commands.Count && commands[i + 1].Join == "|");
                 if (piped || afterOr || (shell == ShellKind.Bash && words[0] is not ("cd" or "pushd")))
                 {
@@ -145,6 +146,22 @@ internal static partial class PlainLine
         }
 
         return pushes;
+    }
+
+    /// <summary>The folder after a <c>cd</c>. A shell does not enter one that this user may not read, and stays; which rights count differs.</summary>
+    private static IEnumerable<ShellFolder> Moved(ShellFolder from, IReadOnlyList<string> args, Dictionary<ShellFolder, bool> closed)
+    {
+        if (from.ChangeTo(args) is not { Exists: true } to)
+        {
+            return [from];
+        }
+
+        if (!closed.TryGetValue(to, out var isClosed))
+        {
+            closed[to] = isClosed = !to.CanBeRead();
+        }
+
+        return isClosed ? [from, ShellFolder.Unknown] : [to];
     }
 
     /// <summary>The commands of the line, or null when a part of it is not on the list of forms.</summary>

@@ -72,9 +72,10 @@ public static partial class GuardRules
         var pushes = PlainLine.Pushes(commandLine, session, shell);
         if (seen.Count > (pushes?.Count ?? 0))
         {
-            // Also when the plain way found fewer pushes than the rules see: one of the two read the line wrong.
+            // Also when the plain way found fewer pushes than the rules see: one of the two read the line wrong, so the
+            // pushes of both count.
             var named = FoldersNamedIn(commandLine, session);
-            pushes = [.. seen.Select(args => new GuardedPush(args, named))];
+            pushes = [.. pushes ?? [], .. seen.Select(args => new GuardedPush(args, named))];
         }
 
         var contexts = new Dictionary<ShellFolder, GuardContext>();
@@ -91,7 +92,7 @@ public static partial class GuardRules
                         break;
                     }
 
-                    context = folder.Known && folder.CanBeEntered() ? contextOf(folder.Path) : GuardContext.Unknown;
+                    context = folder.Known ? contextOf(folder.Path) : GuardContext.Unknown;
                     contexts[folder] = context = context.RepositoryKnown ? context : AnyRepository(contextOf(cwd));
                 }
 
@@ -273,7 +274,7 @@ public static partial class GuardRules
             {
                 folder = folder.Enter(args[i + 1]);
             }
-            else if (args[i].Split('=')[0] is "--git-dir" or "--work-tree")
+            else if (args[i].Split('=')[0] is "--git-dir" or "--work-tree" or "--bare")
             {
                 named = false;
             }

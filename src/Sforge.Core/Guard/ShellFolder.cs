@@ -69,8 +69,8 @@ public sealed record ShellFolder(string? Path, bool Known = true)
         }
     }
 
-    /// <summary>False for a folder that this user may not read: a shell can refuse to enter it. This one reads the disk each time.</summary>
-    public bool CanBeEntered()
+    /// <summary>False for a folder that this user may not read. Reads the disk each time.</summary>
+    public bool CanBeRead()
     {
         try
         {
