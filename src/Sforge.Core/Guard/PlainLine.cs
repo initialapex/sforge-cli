@@ -32,10 +32,11 @@ internal static partial class PlainLine
     private const string InDouble = @"(?!~)(?>(?:[^""\\$`]+|\\(?![\\""$`\n]))*)(?<escape>\\)?";
     private const string InSingle = "(?!~)[^']*";
 
+    // Bash 5.3 ends the here-document of a $(...) also at "EOF)", so no line of the text may start with the end word.
     [GeneratedRegex(
         @"\G(?:[ \t]+|(?<join>&&|\|\|?|[;\n])[ \t\n]*|(?<![^ \t\n;|&])(?:"
         + @"(?<redirect>[12]?>&[12]|[12&]?>>?[ \t]*(?:\$null|" + Bare + @"|""" + InDouble + @"""|'" + InSingle + "'))"
-        + @"|(?<opaque>""\$\(cat <<'(?<end>\w+)'\n(?>(?:(?!\k<end>\n)[^\n]*\n)*)\k<end>\n[ \t]*\)"")"
+        + @"|(?<opaque>""\$\(cat <<'(?<end>\w+)'\n(?>(?:(?!\k<end>)[^\n]*\n)*)\k<end>\n[ \t]*\)"")"
         + "|(?<word>" + Bare + @")|""(?<word>" + InDouble + @")""|'(?<word>" + InSingle + ")'"
         + @")(?![^ \t\n;|&]))")]
     private static partial Regex Token();
@@ -107,8 +108,8 @@ internal static partial class PlainLine
             }
             else if (ShellFolder.IsMove(program))
             {
-                // /c/x is C:\x in Git Bash and C:\c\x in PowerShell.
-                if (shell != ShellKind.Bash && args.Any(a => a.StartsWith('/')))
+                // An option can keep the shell where it is, as pushd -n does. /c/x is C:\x in Git Bash and C:\c\x in PowerShell.
+                if (!NamesOnlyAFolder(args, shell) || (shell != ShellKind.Bash && args.Any(a => a.StartsWith('/'))))
                 {
                     return null;
                 }
@@ -122,7 +123,7 @@ internal static partial class PlainLine
                 }
                 else
                 {
-                    var certain = startsList && foldersStay && NamesOnlyAFolder(args, shell) && redirects.All(r => CannotFail(r, shell));
+                    var certain = startsList && foldersStay && redirects.All(r => CannotFail(r, shell));
                     (here, after) = (moved, certain ? moved : [.. after.Union(moved)]);
                 }
 
@@ -161,7 +162,10 @@ internal static partial class PlainLine
         {
             read += token.Length;
             var (_, words, redirects) = commands[^1];
-            if (shell != ShellKind.PowerShell && token.Groups["escape"].Success)
+
+            // In PowerShell 7 a "&" at the end of a command can send it to the background.
+            if ((shell != ShellKind.PowerShell && token.Groups["escape"].Success)
+                || (shell != ShellKind.Bash && token.Groups["redirect"].ValueSpan.StartsWith("&")))
             {
                 return null;
             }

@@ -61,9 +61,15 @@ public static class ClaudeHooks
         var context = new GuardContext(new SforgeConfig().ProtectedBranches, null);
         try
         {
-            if (string.IsNullOrEmpty(cwd) || RepoLocation.Find(cwd) is not { } location)
+            if (string.IsNullOrEmpty(cwd))
             {
                 return context;
+            }
+
+            // Git also pushes from a .git folder and from a bare repository, which have no top folder to find.
+            if (RepoLocation.Find(cwd) is not { } location)
+            {
+                return context with { RepositoryKnown = false };
             }
 
             context = context with { CurrentBranch = new GitRunner(cwd).CurrentBranch() };

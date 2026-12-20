@@ -69,6 +69,21 @@ public sealed record ShellFolder(string? Path, bool Known = true)
         }
     }
 
+    /// <summary>False for a folder that this user may not read: a shell can refuse to enter it. This one reads the disk each time.</summary>
+    public bool CanBeEntered()
+    {
+        try
+        {
+            using var entries = Path is not null && Directory.Exists(Path) ? Directory.EnumerateFileSystemEntries(Path).GetEnumerator() : null;
+            entries?.MoveNext();
+            return true;
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or IOException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>The folder that a <c>cd</c> with <paramref name="args"/> names, whether it exists or not.</summary>
     public ShellFolder ChangeTo(IReadOnlyList<string> args)
     {

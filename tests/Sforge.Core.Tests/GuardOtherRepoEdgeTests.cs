@@ -1,6 +1,9 @@
 using System.Diagnostics;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Sforge.Cli;
 using Sforge.Core.Config;
 using Sforge.Core.Guard;
 using Sforge.Core.Hooks;
@@ -346,5 +349,91 @@ public sealed class GuardOtherRepoEdgeTests : IDisposable
         Assert.Contains("gh-pr-merge", Ask("gh pr merge 3; git push", other.Root));
         Assert.Null(Ask("git status", other.Root));
         Assert.Null(Ask("git stash push", other.Root));
+    }
+
+    /// <summary>
+    /// Bash 5.3 ends the here-document of a $(...) at a line that starts with the end word and holds the closing sign. A
+    /// reader that looks for the next proper end takes the push for text of the message.
+    /// </summary>
+    [Theory]
+    [Trait("AC", "guard.leaves-session-repo")]
+    [InlineData("git commit -m \"$(cat <<'EOF'\nfix: a\nEOF)\" && {push} && gh pr create --body \"$(cat <<'EOF'\nbody\nEOF\n)\"")]
+    [InlineData("cd {B} && git commit -m \"$(cat <<'END'\nfix\nENDPOINT) x\" ; {push} ; echo \"\nEND\n)\"")]
+    public void APushBehindAHereDocument_IsNotTakenForItsText(string line)
+    {
+        Assert.True(Asks(line.Replace("{push}", "git push origin main"), onDevelop: "C"));
+        Assert.True(Asks(line.Replace("{push}", "git push"), onDevelop: "A"));
+    }
+
+    [Theory]
+    [Trait("AC", "guard.leaves-session-repo")]
+    [InlineData("pushd -n {B} && git push", ShellKind.Bash)]
+    [InlineData("pushd -n {B} >/dev/null && git push", ShellKind.Bash)]
+    [InlineData("git --git-dir={A}/.git -C \"{Bw}\" push", ShellKind.PowerShell)]
+    [InlineData("git --git-dir={A}/.git -C '{Bq}' push", ShellKind.Bash)]
+    [InlineData("git --work-tree {A} -C '{Bq}' push origin HEAD", ShellKind.Bash)]
+    [InlineData("cd {B} &>$null; git push", ShellKind.PowerShell)]
+    public void AnOptionThatKeepsThePushInTheSessionsRepository_Counts(string command, ShellKind shell) =>
+        Assert.True(Asks(command, onDevelop: "A", shell));
+
+    [Fact]
+    [Trait("AC", "guard.leaves-session-repo")]
+    public void AFolderThatCannotBeEntered_LeavesThePushInTheSessionsFolder()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var closed = new DirectoryInfo(Folder("B"));
+        var rule = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.ListDirectory, AccessControlType.Deny);
+        var access = closed.GetAccessControl();
+        access.AddAccessRule(rule);
+        closed.SetAccessControl(access);
+        try
+        {
+            Assert.True(Asks("cd {B}; git push", onDevelop: "A"));
+            Assert.True(Asks("cd {B}; git push origin HEAD", onDevelop: "A"));
+        }
+        finally
+        {
+            access.RemoveAccessRule(rule);
+            closed.SetAccessControl(access);
+        }
+    }
+
+    /// <summary>Git pushes from a .git folder and from a bare repository too, which have no top folder.</summary>
+    [Fact]
+    [Trait("AC", "guard.other-repo")]
+    public void ARepositoryWithoutATopFolder_IsNotKnown()
+    {
+        using var session = new TempRepo();
+        using var other = new TempRepo();
+        File.WriteAllText(SforgeConfig.PathFor(session.Root), """{ "version": 1, "baseBranch": "dev" }""");
+        session.Git.Run("checkout", "-q", "-b", "feat/a");
+        var git = other.Root.Replace('\\', '/') + "/.git";
+
+        foreach (var push in new[] { $"git -C {git} push", $"cd {git} && git push", $"git -C {git} push origin HEAD", $"git -C {git} push origin dev" })
+        {
+            Assert.Contains("git-push-protected", Ask(push, session.Root));
+        }
+
+        Assert.Null(Ask($"git -C {git} push origin feat/b", session.Root));
+        Assert.Contains("git-push-protected", Ask("git push", Path.Combine(other.Root, ".git")));
+    }
+
+    [Fact]
+    [Trait("AC", "guard.cli")]
+    public void TheGuardCommand_TakesARelativeFolder()
+    {
+        using var session = new TempRepo();
+        session.Git.Run("checkout", "-q", "-b", "feat/a");
+        Directory.CreateDirectory(Path.Combine(session.Root, "sub"));
+        using var output = new StringWriter();
+
+        var exit = Program.Run(
+            ["guard", "--cwd", "sub", "--command", "cd .. && git push"], TextReader.Null, output, TextWriter.Null, session.Root);
+
+        Assert.True(exit == 0, output.ToString());
     }
 }

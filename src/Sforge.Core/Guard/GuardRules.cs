@@ -9,6 +9,8 @@ public sealed record GuardContext(IReadOnlyList<string> ProtectedBranches, strin
     /// <summary>False when the command line does not tell which repository the command acts on.</summary>
     public bool RepositoryKnown { get; init; } = true;
 
+    internal static GuardContext Unknown { get; } = new([], null) { RepositoryKnown = false };
+
     /// <summary>Why the settings of the repository cannot be read; its protected branches are then not known.</summary>
     public string? SettingsError { get; init; }
 }
@@ -68,8 +70,9 @@ public static partial class GuardRules
         var seen = new List<IReadOnlyList<string>>();
         ClassifyCommands(commandLine, seen.Add, findings);
         var pushes = PlainLine.Pushes(commandLine, session, shell);
-        if (pushes is null && seen.Count > 0)
+        if (seen.Count > (pushes?.Count ?? 0))
         {
+            // Also when the plain way found fewer pushes than the rules see: one of the two read the line wrong.
             var named = FoldersNamedIn(commandLine, session);
             pushes = [.. seen.Select(args => new GuardedPush(args, named))];
         }
@@ -88,7 +91,8 @@ public static partial class GuardRules
                         break;
                     }
 
-                    contexts[folder] = context = folder.Known ? contextOf(folder.Path) : AnyRepository(contextOf(cwd));
+                    context = folder.Known && folder.CanBeEntered() ? contextOf(folder.Path) : GuardContext.Unknown;
+                    contexts[folder] = context = context.RepositoryKnown ? context : AnyRepository(contextOf(cwd));
                 }
 
                 ClassifyPush(args, context, findings);
@@ -262,6 +266,7 @@ public static partial class GuardRules
     internal static (int Index, ShellFolder Folder) ReadGitGlobalOptions(IReadOnlyList<string> args, ShellFolder folder)
     {
         var i = 0;
+        var named = true;
         while (i < args.Count && args[i].StartsWith('-'))
         {
             if (args[i] == "-C" && i + 1 < args.Count)
@@ -270,13 +275,13 @@ public static partial class GuardRules
             }
             else if (args[i].Split('=')[0] is "--git-dir" or "--work-tree")
             {
-                folder = ShellFolder.Unknown;
+                named = false;
             }
 
             i += args[i] is "-C" or "-c" or "--git-dir" or "--work-tree" or "--namespace" ? 2 : 1;
         }
 
-        return (i, folder);
+        return (i, named ? folder : ShellFolder.Unknown);
     }
 
     private static void ClassifyPush(IReadOnlyList<string> args, GuardContext context, List<GuardFinding> findings)
