@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Sforge.Core.Git;
 using Sforge.Core.Tasks;
@@ -38,6 +39,9 @@ public sealed class VerifyResults
 
     public List<CaseResult> Results { get; set; } = [];
 
+    private const int SharingViolation = unchecked((int)0x80070020);
+    private static readonly TimeSpan BusyLimit = TimeSpan.FromSeconds(5);
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -48,14 +52,65 @@ public sealed class VerifyResults
 
     public static VerifyResults Load(Workshop workshop)
     {
-        var path = PathFor(workshop);
-        return File.Exists(path)
-            ? JsonSerializer.Deserialize<VerifyResults>(File.ReadAllText(path), JsonOptions) ?? new VerifyResults()
-            : new VerifyResults();
+        try
+        {
+            var json = WhenFree(() => File.ReadAllText(PathFor(workshop)));
+            return JsonSerializer.Deserialize<VerifyResults>(json, JsonOptions) ?? new VerifyResults();
+        }
+        catch (FileNotFoundException)
+        {
+            return new VerifyResults();
+        }
     }
 
-    public void Save(Workshop workshop) =>
-        File.WriteAllText(PathFor(workshop), JsonSerializer.Serialize(this, JsonOptions) + "\n");
+    /// <summary>Replaces the file in one step, so a reader never sees half of it.</summary>
+    public void Save(Workshop workshop)
+    {
+        var path = PathFor(workshop);
+        var temp = path + ".tmp";
+        var json = JsonSerializer.Serialize(this, JsonOptions) + "\n";
+        WhenFree(() =>
+        {
+            File.WriteAllText(temp, json);
+            File.Move(temp, path, overwrite: true);
+            return true;
+        });
+    }
+
+    /// <summary>Runs a file operation again while another process has the file open, up to <see cref="BusyLimit"/>.</summary>
+    private static T WhenFree<T>(Func<T> operation)
+    {
+        var waited = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                return operation();
+            }
+            catch (Exception exception) when (IsBusy(exception) && waited.Elapsed < BusyLimit)
+            {
+                Thread.Sleep(10);
+            }
+        }
+    }
+
+    /// <summary>Windows reports a file that is being replaced as "access denied", not as a sharing violation.</summary>
+    private static bool IsBusy(Exception exception) =>
+        exception is UnauthorizedAccessException or IOException { HResult: SharingViolation };
+
+    /// <summary>The writers' lock, held until it is disposed; null when another process kept it for too long.</summary>
+    private static FileStream? TryLock(Workshop workshop)
+    {
+        var path = Path.Combine(workshop.LocalFolder, LockFileName);
+        try
+        {
+            return WhenFree(() => new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None));
+        }
+        catch (Exception exception) when (IsBusy(exception))
+        {
+            return null;
+        }
+    }
 
     /// <summary>The newest result per case.</summary>
     public IReadOnlyDictionary<string, CaseResult> Latest() =>
@@ -108,10 +163,20 @@ public sealed class VerifyResults
             return Outcome.Error("PASS+NOTES needs --note.");
         }
 
-        var commit = new GitRunner(workshop.WorktreePath).Run("rev-parse", "HEAD").Output;
-        var results = Load(workshop);
-        results.Results.Add(new CaseResult(caseId, level, normalized, commit, who, evidence, note, now));
-        results.Save(workshop);
+        string commit;
+        using (var writing = TryLock(workshop))
+        {
+            if (writing is null)
+            {
+                return Outcome.Error($"{caseId} was not recorded: another process is writing {FileName} (it holds {LockFileName}). Try again.");
+            }
+
+            commit = new GitRunner(workshop.WorktreePath).Run("rev-parse", "HEAD").Output;
+            var results = Load(workshop);
+            results.Results.Add(new CaseResult(caseId, level, normalized, commit, who, evidence, note, now));
+            results.Save(workshop);
+        }
+
         Lessons.LessonCommands.RecordVerification(workshop.WorktreePath, caseId, normalized, note, now, lessonsRoot);
         return Outcome.Ok($"{caseId}: {normalized} at {commit[..7]} (by {who}).", new { caseId, result = normalized, commit });
     }
