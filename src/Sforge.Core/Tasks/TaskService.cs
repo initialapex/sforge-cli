@@ -274,7 +274,7 @@ public static partial class TaskService
 
     /// <summary>
     /// Deletes a task that will not be merged (W-07a). Without <paramref name="confirmed"/> it only
-    /// reports the commits that would be lost, so the developer can decide.
+    /// reports the commits and the uncommitted files that would be lost, so the developer can decide.
     /// </summary>
     public static Outcome Abandon(string directory, string id, bool confirmed, string? reason = null, Meeting.IProcessRunner? claude = null)
     {
@@ -294,10 +294,15 @@ public static partial class TaskService
         if (!confirmed)
         {
             var list = lost.Count == 0 ? "no commits" : $"{lost.Count} commit(s):\n  " + string.Join("\n  ", lost);
+            var work = UncommittedWork.Read(workshop.Path);
             return Outcome.NeedsConfirmation(
                 $"Abandoning {workshop.Id} deletes the worktree {workshop.Path} and the branch {workshop.Branch} with {list}\n" +
-                keep + "\nAsk the developer; run again with --yes to delete.",
-                new { id = workshop.Id, branch = workshop.Branch, worktree = workshop.Path, lostCommits = lost });
+                UncommittedNote(work) + keep + "\nAsk the developer; run again with --yes to delete.",
+                new
+                {
+                    id = workshop.Id, branch = workshop.Branch, worktree = workshop.Path, lostCommits = lost,
+                    uncommitted = work.Files, statusError = work.Error,
+                });
         }
 
         // abandon-reason (ROLE-09): a reason keeps the record; without one nothing is kept.
@@ -338,6 +343,14 @@ public static partial class TaskService
         return Outcome.Ok($"Abandoned {workshop.Id}: removed {workshop.Path} and the branch {workshop.Branch}.{archived}",
             new { id = workshop.Id, branch = workshop.Branch, lostCommits = lost });
     }
+
+    /// <summary>The lines of an abandon preview about the uncommitted files; empty when there are none.</summary>
+    private static string UncommittedNote(UncommittedWork work) => work.Files switch
+    {
+        null => $"Could not check for uncommitted files, which would be lost too: {work.Error}\n",
+        [] => string.Empty,
+        var files => $"{files.Count} uncommitted file(s) would be lost too:\n{UncommittedWork.Describe(files)}\n",
+    };
 
     /// <summary>What a confirmed abandon is deleting, kept until it completes (rerun-record).</summary>
     private sealed record AbandonRecord(string Id, string Branch, string Worktree, string? Archive);
@@ -392,9 +405,12 @@ public static partial class TaskService
             var list = lost.Count == 0 ? "no commits" : $"{lost.Count} commit(s):\n  " + string.Join("\n  ", lost);
             var deletes = string.Join(" and ",
                 new[] { hasFolder ? $"the leftover folder {folder}" : null, hasBranch ? $"the branch {branch} with {list}" : null }.OfType<string>());
+
+            // git no longer knows a leftover folder, so its state is not readable; without a folder there is nothing to lose.
+            var work = hasFolder ? UncommittedWork.Read(folder) : new UncommittedWork([], null);
             return Outcome.NeedsConfirmation(
-                $"Finishing the abandon of {id} deletes {deletes}\nAsk the developer; run again with --yes to delete.",
-                new { id, branch, worktree = folder, lostCommits = lost });
+                $"Finishing the abandon of {id} deletes {deletes}\n{UncommittedNote(work)}Ask the developer; run again with --yes to delete.",
+                new { id, branch, worktree = folder, lostCommits = lost, uncommitted = work.Files, statusError = work.Error });
         }
 
         if (hasFolder)
