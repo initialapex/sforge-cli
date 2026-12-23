@@ -24,6 +24,9 @@ public sealed class VerifyResults
     public const int CurrentVersion = 1;
     public const string FileName = "verify.json";
 
+    /// <summary>The file a writer of <see cref="FileName"/> holds open, so writers take turns.</summary>
+    public const string LockFileName = "verify.lock";
+
     public static IReadOnlyList<string> ResultValues { get; } = ["PASS", "PASS+NOTES", "FAIL", "INCONCLUSIVE"];
 
     /// <summary>Who recorded a result: the developer, the verifier subagent, or the main session (the default).</summary>
@@ -62,8 +65,13 @@ public sealed class VerifyResults
 
     /// <summary><c>sforge verify record</c>.</summary>
     public static Outcome Record(string directory, string caseId, string result, string? by, string? evidence, string? note, DateTimeOffset now,
-        string? lessonsRoot = null)
+        string? lessonsRoot = null, string? inspectedCommit = null)
     {
+        if (inspectedCommit is not null)
+        {
+            throw new NotImplementedException();
+        }
+
         var normalized = result.ToUpperInvariant();
         if (!ResultValues.Contains(normalized))
         {

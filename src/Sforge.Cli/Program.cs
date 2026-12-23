@@ -229,7 +229,8 @@ public static class Program
                 return parsed.Positional.ElementAtOrDefault(1) switch
                 {
                     "record" when parsed.Positional.Count >= 4 => Write(VerifyResults.Record(cwd, parsed.Positional[2], parsed.Positional[3],
-                        parsed.Option("by"), parsed.Option("evidence"), parsed.Option("note"), DateTimeOffset.Now), parsed, stdout, stderr),
+                        parsed.Option("by"), parsed.Option("evidence"), parsed.Option("note"), DateTimeOffset.Now,
+                        inspectedCommit: parsed.Option("commit") ?? (parsed.Flag("commit") ? string.Empty : null)), parsed, stdout, stderr),
                     "list" => Write(VerifyList.Run(cwd), parsed, stdout, stderr),
                     _ => UsageError(stderr,
                         "Usage: sforge verify record <case id> <PASS|PASS+NOTES|FAIL|INCONCLUSIVE> [--evidence <path>] [--note \"...\"] [--by developer|verifier|session]\n" +
