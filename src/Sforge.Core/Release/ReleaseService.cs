@@ -217,9 +217,14 @@ public static partial class ReleaseService
         var version = match.Groups[2].Value;
         var tag = $"v{version}";
         var problems = new List<string>();
-        if (task.Run("status", "--porcelain").Output.Length > 0)
+        var work = UncommittedWork.Read(workshop.WorktreePath);
+        if (work.Files is not { } uncommitted)
         {
-            problems.Add("The workshop has uncommitted changes.");
+            problems.Add($"The workshop could not be checked for uncommitted changes: {work.Error}");
+        }
+        else if (uncommitted.Count > 0)
+        {
+            problems.Add($"The workshop has uncommitted changes:\n{UncommittedWork.Describe(uncommitted)}");
         }
 
         var changelog = Path.Combine(workshop.WorktreePath, config.Changelog);
