@@ -233,7 +233,7 @@ public static class Program
                         inspectedCommit: parsed.Option("commit") ?? (parsed.Flag("commit") ? string.Empty : null)), parsed, stdout, stderr),
                     "list" => Write(VerifyList.Run(cwd), parsed, stdout, stderr),
                     _ => UsageError(stderr,
-                        "Usage: sforge verify record <case id> <PASS|PASS+NOTES|FAIL|INCONCLUSIVE> [--evidence <path>] [--note \"...\"] [--by developer|verifier|session]\n" +
+                        "Usage: sforge verify record <case id> <PASS|PASS+NOTES|FAIL|INCONCLUSIVE> [--evidence <path>] [--note \"...\"] [--by developer|verifier|session] [--commit <sha>]\n" +
                         "       sforge verify list"),
                 };
             case "req":
@@ -646,7 +646,7 @@ public static class Program
             var payload = new { exitCode = outcome.ExitCode, message = outcome.Message, data = outcome.Data };
             stdout.WriteLine(JsonSerializer.Serialize(payload, JsonOptions));
         }
-        else if (outcome.ExitCode == ExitCodes.Error)
+        else if (outcome.ExitCode is ExitCodes.Error or ExitCodes.Stale)
         {
             stderr.WriteLine(outcome.Message);
         }
@@ -745,8 +745,9 @@ public static class Program
           target                                           Check, run, and commit the target tests (starts the lock)
           lock check [--staged|--head] [--base <ref>] [--message-file <file>] | lock list
                                                            Compare locked tests with the target commit
-          verify record <case> <result> [--evidence <path>] [--note "..."] [--by developer|verifier|session]
-                                                           Record a verification result for HEAD (--by: who verified; session by default)
+          verify record <case> <result> [--evidence <path>] [--note "..."] [--by developer|verifier|session] [--commit <sha>]
+                                                           Record a verification result for HEAD (--by: who verified; session by default;
+                                                           --commit: the full sha that was inspected, refused when HEAD is another commit)
           verify list                                      Every acceptance case with its newest result and whether it covers HEAD
           lessons add --kind <slug> --scope <project|sforge> --what "..." [--where "..."] [--fix "..."]
                                                            Record a correction (kept on this machine only)

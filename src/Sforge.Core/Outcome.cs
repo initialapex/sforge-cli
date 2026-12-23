@@ -9,6 +9,9 @@ public static class ExitCodes
     /// <summary>The action needs the developer's confirmation first; nothing was changed.</summary>
     public const int NeedsConfirmation = 3;
 
+    /// <summary>The request was made for an older state than the current one; nothing was changed.</summary>
+    public const int Stale = 4;
+
     public const int Usage = 64;
 }
 
@@ -21,4 +24,6 @@ public sealed record Outcome(int ExitCode, string Message, object? Data = null)
 
     public static Outcome NeedsConfirmation(string message, object? data = null) =>
         new(ExitCodes.NeedsConfirmation, message, data);
+
+    public static Outcome Stale(string message, object? data = null) => new(ExitCodes.Stale, message, data);
 }

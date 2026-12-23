@@ -118,15 +118,15 @@ public sealed class VerifyResults
 
     public static bool IsPass(string result) => result is "PASS" or "PASS+NOTES";
 
-    /// <summary><c>sforge verify record</c>.</summary>
+    private static bool IsFullSha(string text) => text.Length is 40 or 64 && text.All(char.IsAsciiHexDigit);
+
+    /// <summary>
+    /// <c>sforge verify record</c>. With <paramref name="inspectedCommit"/> (empty: the option had no value), the
+    /// result is recorded only while HEAD is still that commit.
+    /// </summary>
     public static Outcome Record(string directory, string caseId, string result, string? by, string? evidence, string? note, DateTimeOffset now,
         string? lessonsRoot = null, string? inspectedCommit = null)
     {
-        if (inspectedCommit is not null)
-        {
-            throw new NotImplementedException();
-        }
-
         var normalized = result.ToUpperInvariant();
         if (!ResultValues.Contains(normalized))
         {
@@ -137,6 +137,11 @@ public sealed class VerifyResults
         if (!Recorders.Contains(who))
         {
             return Outcome.Error($"Unknown --by '{by}'. Use {string.Join(", ", Recorders)} ({DefaultRecorder} when --by is left out).");
+        }
+
+        if (inspectedCommit is not null && !IsFullSha(inspectedCommit))
+        {
+            return Outcome.Error($"--commit needs the full sha of the inspected commit (40 or 64 hex digits), not '{inspectedCommit}'.");
         }
 
         var workshop = WorkshopCommands.Find(directory);
@@ -172,6 +177,12 @@ public sealed class VerifyResults
             }
 
             commit = new GitRunner(workshop.WorktreePath).Run("rev-parse", "HEAD").Output;
+            if (inspectedCommit is not null && !string.Equals(inspectedCommit, commit, StringComparison.OrdinalIgnoreCase))
+            {
+                return Outcome.Stale($"{caseId} was not recorded: HEAD is {commit[..7]}, not the inspected commit {inspectedCommit[..7]}. Check it again at HEAD.",
+                    new { reason = "head-moved", caseId, expected = inspectedCommit, head = commit });
+            }
+
             var results = Load(workshop);
             results.Results.Add(new CaseResult(caseId, level, normalized, commit, who, evidence, note, now));
             results.Save(workshop);
