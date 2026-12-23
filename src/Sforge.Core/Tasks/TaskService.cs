@@ -469,9 +469,10 @@ public static partial class TaskService
     /// <summary>
     /// Archives a task that is merged into the base branch, then removes its worktree and branch (W-08b,
     /// archive-scope). <paramref name="pullRequest"/> finds the PR link; without it, gh on a github repository.
+    /// Uncommitted files refuse the close unless <paramref name="discardUncommitted"/>; a study discards its trials.
     /// </summary>
     public static Outcome Close(string directory, string id, PullRequestUrlLookup? pullRequest = null, Meeting.IProcessRunner? claude = null,
-        Meeting.IProcessRunner? tracker = null)
+        Meeting.IProcessRunner? tracker = null, bool discardUncommitted = false)
     {
         var found = FindOne(directory, id, out var mainRoot, out var workshop);
         if (found is not null)
@@ -494,6 +495,23 @@ public static partial class TaskService
             return refused;
         }
 
+        var work = UncommittedWork.Read(workshop.Path);
+        if (work.Files is not { } discarded)
+        {
+            return Outcome.Error(
+                $"Could not check {workshop.Path} for uncommitted files, so nothing was deleted: {work.Error}\n" +
+                $"Fix the cause and close again, or drop the task with sforge abandon {workshop.Id}.",
+                new { id = workshop.Id, branch = workshop.Branch, worktree = workshop.Path, reason = "status-unreadable", detail = work.Error });
+        }
+
+        if (discarded.Count > 0 && !study && !discardUncommitted)
+        {
+            return Outcome.NeedsConfirmation(
+                $"{workshop.Path} has {discarded.Count} uncommitted file(s) that the close would delete:\n{UncommittedWork.Describe(discarded)}\n" +
+                $"Ask the developer; to delete them, run sforge close {workshop.Id} --discard-uncommitted.",
+                new { id = workshop.Id, branch = workshop.Branch, worktree = workshop.Path, reason = "uncommitted", uncommitted = discarded });
+        }
+
         // archive-first: nothing is deleted until the archive is written. A release or hotfix workshop that release
         // finish kept (it ran inside it) is closed here and archived as released; a study ends in its report.
         var released = workshop.Branch.StartsWith("release/", StringComparison.Ordinal) || workshop.Branch.StartsWith("hotfix/", StringComparison.Ordinal);
@@ -510,9 +528,13 @@ public static partial class TaskService
         }
 
         // The merge (or, for a study, the absence of own commits) is verified above, so a forced branch delete loses nothing.
+        // A failed removal may have deleted some of the discarded files already, so it lists them too.
+        var discardNote = discarded.Count == 0
+            ? string.Empty
+            : $"\nDiscarded {discarded.Count} uncommitted file(s):\n{UncommittedWork.Describe(discarded)}";
         if (RemoveWorkshop(git, mainRoot!, workshop, claude, archive.Message, RerunAdvice(mainRoot!, "close", workshop.Id)) is { } failed)
         {
-            return failed;
+            return failed with { Message = failed.Message + discardNote };
         }
 
         // A task merged into develop is not closed by its Closes #N line on GitHub, so close closes the issue; a failure
@@ -520,8 +542,8 @@ public static partial class TaskService
         var issueNote = string.IsNullOrWhiteSpace(issueUrl)
             ? string.Empty
             : " " + Issues.IssueCommands.CloseLinked(mainRoot!, issueUrl, pullRequestUrl, workshop.Branch, tracker ?? new Meeting.ProcessRunner());
-        return Outcome.Ok($"Closed {workshop.Id}: removed {workshop.Path} and the branch {workshop.Branch}. {archive.Message}{issueNote}",
-            new { id = workshop.Id, branch = workshop.Branch, archive = archive.Data });
+        return Outcome.Ok($"Closed {workshop.Id}: removed {workshop.Path} and the branch {workshop.Branch}. {archive.Message}{issueNote}{discardNote}",
+            new { id = workshop.Id, branch = workshop.Branch, archive = archive.Data, discarded });
     }
 
     /// <summary>
