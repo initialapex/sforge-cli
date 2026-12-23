@@ -35,7 +35,7 @@ public static partial class GuardRules
     private static readonly string[] TriggerWords =
     [
         "push", "branch", "gh", "glab", "abandon", "finish", "efuse", "erase", "encrypted", "secure",
-        "-ob", "--optionbytes", "-e", "recover",
+        "-ob", "--optionbytes", "-e", "recover", "--discard-uncommitted",
     ];
 
     /// <summary>Cheap pre-check: false means no rule can match, so the full classification can be skipped.</summary>
@@ -221,6 +221,11 @@ public static partial class GuardRules
                     if (args.FirstOrDefault() == "abandon" && args.Contains("--yes"))
                     {
                         findings.Add(new("sforge-abandon", "Abandoning a task deletes its branch and unmerged commits (W-07a)."));
+                    }
+
+                    if (args.FirstOrDefault() == "close" && args.Contains("--discard-uncommitted"))
+                    {
+                        findings.Add(new("sforge-close-discard", "Closing with --discard-uncommitted deletes files that are in no commit."));
                     }
 
                     if (args.FirstOrDefault() == "release" && args.ElementAtOrDefault(1) == "finish" && args.Contains("--yes"))
