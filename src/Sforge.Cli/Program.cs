@@ -182,8 +182,9 @@ public static class Program
                     : Write(TaskService.Abandon(cwd, parsed.Positional[1], parsed.Flag("yes"), parsed.Option("reason")), parsed, stdout, stderr);
             case "close":
                 return parsed.Positional.Count < 2
-                    ? UsageError(stderr, "close needs the task id: sforge close <id>")
-                    : Write(TaskService.Close(cwd, parsed.Positional[1], tracker: tracker), parsed, stdout, stderr);
+                    ? UsageError(stderr, "close needs the task id: sforge close <id> [--discard-uncommitted]")
+                    : Write(TaskService.Close(cwd, parsed.Positional[1], tracker: tracker,
+                        discardUncommitted: parsed.Flag("discard-uncommitted")), parsed, stdout, stderr);
             case "issue":
                 return RunIssue(parsed, cwd, tracker, stdout, stderr);
             case "archive":
@@ -724,9 +725,11 @@ public static class Program
                                                            --issue: link the tracker's issue, whose title is the default)
           list                                             List unfinished workshops
           abandon <id> [--reason "..."] [--yes]            Delete a task that will not be merged (archived with a reason)
-          close <id>                                       Archive a merged task (a study: one with no own commits
+          close <id> [--discard-uncommitted]               Archive a merged task (a study: one with no own commits
                                                            and a close summary in its report), then clean it up;
                                                            closes the issue that start --issue linked
+                                                           (uncommitted files refuse it with exit 3 and are listed;
+                                                           --discard-uncommitted deletes them, as a study always does)
           archive list | show <id>                         The archived tasks, newest closed first, or one with its req file
                                                            and verification results
           issue list [--assignee @me] [--label <label>]... [--search "<text>"] [--limit 100] ...
