@@ -34,7 +34,8 @@ public sealed record UncommittedWork(IReadOnlyList<UncommittedFile>? Files, stri
                 return new(null, $"{worktree} is not a git worktree of its own; git reads it as a part of {top.Output}.");
             }
 
-            // Every option is explicit, so no git setting can hide a file.
+            // Every option is explicit, so no git config can hide a file. A tracked file that someone marked
+            // skip-worktree or assume-unchanged in this worktree stays hidden: they told git to ignore its changes.
             var status = git.TryRun("status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=none");
 
             // git only warns about a folder that it cannot list, and still exits with 0.
