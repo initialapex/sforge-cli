@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
@@ -585,7 +586,8 @@ public static class Program
             case ("claude", "session-start"):
             {
                 var input = stdin.ReadToEnd();
-                ClaudeHooks.RecordSessionStart(input, Participants.Process, DateTimeOffset.Now);
+                using var process = Process.GetCurrentProcess();
+                ClaudeHooks.RecordSessionStart(input, Participants.Process, process.StartTime);
                 var output = SessionContext.Build(ClaudeHooks.CwdOf(input), SforgeExecutable);
                 if (output is not null)
                 {
