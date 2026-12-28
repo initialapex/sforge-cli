@@ -140,6 +140,14 @@ public static class ClaudeHooks
         try
         {
             var input = JsonNode.Parse(inputJson);
+
+            // A hook inside a subagent carries its parent's session_id with the subagent's own agent_type; only the
+            // session's own events write its record. agent_type without agent_id is the session's own (claude --agent).
+            if (!string.IsNullOrEmpty(input?["agent_id"]?.GetValue<string>()))
+            {
+                return;
+            }
+
             var workshop = FindWorkshop(input?["cwd"]?.GetValue<string>() ?? Environment.CurrentDirectory);
             if (workshop is null)
             {
