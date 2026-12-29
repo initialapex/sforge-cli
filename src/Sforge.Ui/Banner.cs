@@ -1,4 +1,8 @@
 using System.Drawing;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+using Sforge.Core.Config;
+using Sforge.Core.Repo;
 
 namespace Sforge.Ui;
 
@@ -16,14 +20,66 @@ public sealed record BannerStatus(string State, int? ProcessId, string? Error)
 /// <summary>The words on the banner, in the developer's language.</summary>
 public static class BannerText
 {
+    private const string Chinese = "自動測試中，請不要操作滑鼠和鍵盤";
+    private const string English = "Automated test in progress. Please do not use the mouse or keyboard.";
+
     /// <summary>The text for the <c>developerLanguage</c> that applies in a folder; English when none can be read.</summary>
-    public static string ForFolder(string folder) => throw new NotImplementedException();
+    public static string ForFolder(string folder)
+    {
+        try
+        {
+            return RepoLocation.Find(folder) is { } location && IsChinese(SforgeConfig.Locate(location).DeveloperLanguage)
+                ? Chinese
+                : English;
+        }
+        catch (Exception)
+        {
+            // The settings only choose the language here; whatever is wrong with them must not stop a launch.
+            return English;
+        }
+    }
+
+    // developerLanguage takes any name of a language, not only a language tag.
+    private static bool IsChinese(string? language) =>
+        language is not null
+        && (language.StartsWith("zh", StringComparison.OrdinalIgnoreCase)
+            || language.Contains("中文", StringComparison.Ordinal)
+            || language.Contains("Chinese", StringComparison.OrdinalIgnoreCase));
 }
 
 /// <summary>The picture of the banner: a frame along the edges and the text at the top, both translucent.</summary>
 public static class BannerImage
 {
-    public static Bitmap Paint(int width, int height, float scale, string text) => throw new NotImplementedException();
+    private const int Opacity = 255 * 70 / 100;
+
+    /// <param name="scale">The scale of the monitor: 1 at 96 DPI.</param>
+    public static Bitmap Paint(int width, int height, float scale, string text)
+    {
+        // Premultiplied alpha is what UpdateLayeredWindow takes.
+        var image = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
+        using var graphics = Graphics.FromImage(image);
+        using var red = new SolidBrush(Color.FromArgb(Opacity, 220, 0, 0));
+
+        // The parts must not overlap: painted twice, a place would be less translucent.
+        var frame = (int)(10 * scale);
+        graphics.FillRectangle(red, 0, 0, width, frame);
+        graphics.FillRectangle(red, 0, height - frame, width, frame);
+        graphics.FillRectangle(red, 0, frame, frame, height - 2 * frame);
+        graphics.FillRectangle(red, width - frame, frame, frame, height - 2 * frame);
+
+        using var font = new Font("Microsoft JhengHei UI", 20 * scale, FontStyle.Bold, GraphicsUnit.Pixel);
+        var size = graphics.MeasureString(text, font);
+        var (marginX, marginY) = (16 * scale, 6 * scale);
+        var box = Rectangle.Round(new RectangleF(
+            (width - size.Width) / 2 - marginX, frame, size.Width + 2 * marginX, size.Height + 2 * marginY));
+        graphics.FillRectangle(red, box);
+
+        // ClearType would leave colored edges on a transparent image.
+        graphics.TextRenderingHint = TextRenderingHint.AntiAlias;
+        using var white = new SolidBrush(Color.FromArgb(Opacity + 50, 255, 255, 255));
+        graphics.DrawString(text, font, white, box.X + marginX, box.Y + marginY);
+        return image;
+    }
 }
 
 /// <summary>Starts the process that shows the banner while the app under test runs.</summary>
