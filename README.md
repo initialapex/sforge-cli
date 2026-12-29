@@ -80,6 +80,19 @@ A repository whose `.sforge.json` sets `"preReleases": false` releases only fina
 Without the key, pre-releases work as before. The sforge plugin sets it: a pre-release tag leaves
 `.claude-plugin/plugin.json` unchanged, so Claude Code would keep the installed plugin at the old version.
 
+### The test banner of `sforge ui launch`
+
+From a successful `sforge ui launch <exe>` until the app ends, by `sforge ui close` or a crash, a translucent red frame
+and a text on the primary monitor ask not to use the mouse or keyboard. Clicks go through it, and it is not in
+screenshots, which needs Windows 10 version 2004 or later. The text is Chinese when `"developerLanguage"` names
+Chinese, else English. `--no-banner` launches without it, for example to try the app by hand.
+
+`data.banner` of `launch --json` has `state` (`shown`, `off` with `--no-banner`, or `failed`), `processId`, and `error`
+(null when they do not apply). A banner that fails does not fail the launch: the message carries a warning.
+
+The app and the banner do not inherit the standard input and output of `launch`, so a caller that captures the output
+gets it at once, and the app's own console output is not in it.
+
 ### The developer's language: `"developerLanguage"`
 
 A repository whose `.sforge.json` sets `"developerLanguage"`, for example `"zh-TW"`, gets one more core rule from the
