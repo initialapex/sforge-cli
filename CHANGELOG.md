@@ -4,7 +4,7 @@
 
 ### Features
 
-- show a test banner while sforge ui drives an app (#41)
+- `ui launch`: show a test banner while sforge ui drives an app, unless `--no-banner` turns it off (#41)
 
 ## v0.7.0 (2026-12-29)
 
