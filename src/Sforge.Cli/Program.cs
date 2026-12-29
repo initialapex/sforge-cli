@@ -430,6 +430,13 @@ public static class Program
     /// <summary><c>sforge ui ...</c> (T4-4): drive a WPF app by AutomationId.</summary>
     private static int RunUi(Arguments parsed, string cwd, TextWriter stdout, TextWriter stderr)
     {
+        // Hidden: sforge ui launch starts this one itself (BannerProcess).
+        if (parsed.Positional.ElementAtOrDefault(1) == "banner"
+            && int.TryParse(parsed.Option("pid"), out var app) && parsed.Option("text") is { } text)
+        {
+            return Sforge.Ui.BannerWindow.Run(app, text, stdout);
+        }
+
         // The session file lives in the workshop's untracked .sforge folder, or next to the temp files elsewhere.
         var session = parsed.Option("session")
             ?? (Sforge.Core.Repo.RepoLocation.Find(cwd) is { } location
@@ -439,7 +446,7 @@ public static class Program
         var seconds = TimeSpan.FromSeconds(double.Parse(parsed.Option("timeout") ?? "10", System.Globalization.CultureInfo.InvariantCulture));
         var outcome = p.ElementAtOrDefault(1) switch
         {
-            "launch" when p.Count >= 3 => Sforge.Ui.UiTool.Launch(session, Path.GetFullPath(p[2], cwd), parsed.Option("args"), parsed.Option("cwd"), seconds),
+            "launch" when p.Count >= 3 => LaunchUi(parsed, session, cwd, seconds),
             "doctor" => Sforge.Ui.UiTool.Doctor(session),
             "tree" => Sforge.Ui.UiTool.Tree(session, parsed.Option("id"), int.Parse(parsed.Option("depth") ?? "6", System.Globalization.CultureInfo.InvariantCulture)),
             "click" when p.Count >= 3 => Sforge.Ui.UiTool.Click(session, p[2]),
@@ -453,12 +460,23 @@ public static class Program
         };
         return outcome is null
             ? UsageError(stderr,
-                "Usage: sforge ui launch <exe> [--args \"...\"] [--cwd <folder>] [--timeout 10]\n" +
+                "Usage: sforge ui launch <exe> [--args \"...\"] [--cwd <folder>] [--timeout 10] [--no-banner]\n" +
                 "       sforge ui doctor | tree [--id <AutomationId>] [--depth 6] | close\n" +
                 "       sforge ui click <id> | type <id> <text> | select <id> <item> | read <id>\n" +
                 "       sforge ui wait <id> --match \"<regex>\" [--timeout 10] | screenshot <file.png> [--id <id>]\n" +
                 "       Common: [--session <file>]")
             : Write(outcome, parsed, stdout, stderr);
+    }
+
+    private static Outcome LaunchUi(Arguments parsed, string session, string cwd, TimeSpan timeout)
+    {
+        Sforge.Ui.StandardHandles.KeepFromChildren();
+        return Sforge.Ui.UiTool.Launch(session, Path.GetFullPath(parsed.Positional[2], cwd), parsed.Option("args"), parsed.Option("cwd"), timeout,
+            parsed.Flag("no-banner") ? null : ShowBanner);
+
+        Sforge.Ui.BannerStatus ShowBanner(int app) => SforgeExecutable is { } sforge
+            ? Sforge.Ui.BannerProcess.Show(sforge, app, Sforge.Ui.BannerText.ForFolder(cwd))
+            : Sforge.Ui.BannerStatus.Failed("only sforge.exe can show it.");
     }
 
     /// <summary><c>sforge serial list | expect | log | doctor</c> (T4-5).</summary>
