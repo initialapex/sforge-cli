@@ -109,9 +109,17 @@ public static class ClaudeHooks
     public static void RecordState(string inputJson, AgentState state, Func<string, string?> env, DateTimeOffset now) =>
         Record(inputJson, state, env, now, turnEnded: state == AgentState.Idle);
 
-    /// <summary>The SessionStart hook's part of session-state: the session's file exists (idle) from its start.</summary>
-    public static void RecordSessionStart(string inputJson, Func<string, string?> env, DateTimeOffset now) =>
-        Record(inputJson, AgentState.Idle, env, now, turnEnded: false);
+    /// <summary>
+    /// The SessionStart hook's part of session-state: the session's file exists (idle) from its start, and a turn that
+    /// is already running keeps its state.
+    /// </summary>
+    /// <param name="startedAt">When the hook process started, not when it writes.</param>
+    public static void RecordSessionStart(string inputJson, Func<string, string?> env, DateTimeOffset startedAt) =>
+        Record(inputJson, AgentState.Idle, env, startedAt, turnEnded: false, keep: (current, source) =>
+            // Compaction happens in the middle of a turn: the session goes on, it does not start.
+            source == "compact"
+            // A state written after this hook started is newer than the start; an older one is from a process that ended.
+            || (current.State != SessionStates.ToKey(AgentState.Idle) && current.UpdatedAt > startedAt));
 
     /// <summary><c>sforge state set</c>: the state of the calling session, by <c>CLAUDE_CODE_SESSION_ID</c>.</summary>
     public static void SetState(string cwd, AgentState state, Func<string, string?> env, DateTimeOffset now)
@@ -120,11 +128,26 @@ public static class ClaudeHooks
         Record(input.ToJsonString(), state, env, now, turnEnded: false);
     }
 
-    private static void Record(string inputJson, AgentState state, Func<string, string?> env, DateTimeOffset now, bool turnEnded)
+    /// <param name="keep">Given the session's current state and the input's <c>source</c>: true leaves the file as it is.</param>
+    private static void Record(
+        string inputJson,
+        AgentState state,
+        Func<string, string?> env,
+        DateTimeOffset now,
+        bool turnEnded,
+        Func<SessionState, string?, bool>? keep = null)
     {
         try
         {
             var input = JsonNode.Parse(inputJson);
+
+            // A hook inside a subagent carries its parent's session_id with the subagent's own agent_type; only the
+            // session's own events write its record. agent_type without agent_id is the session's own (claude --agent).
+            if (!string.IsNullOrEmpty(input?["agent_id"]?.GetValue<string>()))
+            {
+                return;
+            }
+
             var workshop = FindWorkshop(input?["cwd"]?.GetValue<string>() ?? Environment.CurrentDirectory);
             if (workshop is null)
             {
@@ -140,8 +163,16 @@ public static class ClaudeHooks
             }
 
             var sessionId = input?["session_id"]?.GetValue<string>();
+            sessionId = string.IsNullOrWhiteSpace(sessionId) ? "unknown" : sessionId;
+            if (keep is not null
+                && SessionStates.Load(workshop, sessionId) is { } current
+                && keep(current, input?["source"]?.GetValue<string>()))
+            {
+                return;
+            }
+
             var role = RoleOf(env, input?["agent_type"]?.GetValue<string>());
-            SessionStates.Write(workshop, string.IsNullOrWhiteSpace(sessionId) ? "unknown" : sessionId, role, state, now, turnEnded);
+            SessionStates.Write(workshop, sessionId, role, state, now, turnEnded);
         }
         catch (Exception)
         {

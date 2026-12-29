@@ -102,7 +102,7 @@ public sealed class RoleSessionCleanupTests : IDisposable
         Outcome outcome;
         using (new FileStream(held, FileMode.Open, FileAccess.Read, FileShare.None))
         {
-            outcome = TaskService.Close(_repo.Root, Id, (_, _) => null, new StopRecorder());
+            outcome = TaskService.Close(_repo.Root, Id, (_, _) => null, new StopRecorder(), discardUncommitted: true);
         }
 
         Assert.Equal(ExitCodes.Error, outcome.ExitCode);

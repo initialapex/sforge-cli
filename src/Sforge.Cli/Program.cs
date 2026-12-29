@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
@@ -182,8 +183,9 @@ public static class Program
                     : Write(TaskService.Abandon(cwd, parsed.Positional[1], parsed.Flag("yes"), parsed.Option("reason")), parsed, stdout, stderr);
             case "close":
                 return parsed.Positional.Count < 2
-                    ? UsageError(stderr, "close needs the task id: sforge close <id>")
-                    : Write(TaskService.Close(cwd, parsed.Positional[1], tracker: tracker), parsed, stdout, stderr);
+                    ? UsageError(stderr, "close needs the task id: sforge close <id> [--discard-uncommitted]")
+                    : Write(TaskService.Close(cwd, parsed.Positional[1], tracker: tracker,
+                        discardUncommitted: parsed.Flag("discard-uncommitted")), parsed, stdout, stderr);
             case "issue":
                 return RunIssue(parsed, cwd, tracker, stdout, stderr);
             case "archive":
@@ -229,10 +231,11 @@ public static class Program
                 return parsed.Positional.ElementAtOrDefault(1) switch
                 {
                     "record" when parsed.Positional.Count >= 4 => Write(VerifyResults.Record(cwd, parsed.Positional[2], parsed.Positional[3],
-                        parsed.Option("by"), parsed.Option("evidence"), parsed.Option("note"), DateTimeOffset.Now), parsed, stdout, stderr),
+                        parsed.Option("by"), parsed.Option("evidence"), parsed.Option("note"), DateTimeOffset.Now,
+                        inspectedCommit: parsed.Option("commit") ?? (parsed.Flag("commit") ? string.Empty : null)), parsed, stdout, stderr),
                     "list" => Write(VerifyList.Run(cwd), parsed, stdout, stderr),
                     _ => UsageError(stderr,
-                        "Usage: sforge verify record <case id> <PASS|PASS+NOTES|FAIL|INCONCLUSIVE> [--evidence <path>] [--note \"...\"] [--by developer|verifier|session]\n" +
+                        "Usage: sforge verify record <case id> <PASS|PASS+NOTES|FAIL|INCONCLUSIVE> [--evidence <path>] [--note \"...\"] [--by developer|verifier|session] [--commit <sha>]\n" +
                         "       sforge verify list"),
                 };
             case "req":
@@ -583,7 +586,8 @@ public static class Program
             case ("claude", "session-start"):
             {
                 var input = stdin.ReadToEnd();
-                ClaudeHooks.RecordSessionStart(input, Participants.Process, DateTimeOffset.Now);
+                using var process = Process.GetCurrentProcess();
+                ClaudeHooks.RecordSessionStart(input, Participants.Process, process.StartTime);
                 var output = SessionContext.Build(ClaudeHooks.CwdOf(input), SforgeExecutable);
                 if (output is not null)
                 {
@@ -645,7 +649,7 @@ public static class Program
             var payload = new { exitCode = outcome.ExitCode, message = outcome.Message, data = outcome.Data };
             stdout.WriteLine(JsonSerializer.Serialize(payload, JsonOptions));
         }
-        else if (outcome.ExitCode == ExitCodes.Error)
+        else if (outcome.ExitCode is ExitCodes.Error or ExitCodes.Stale)
         {
             stderr.WriteLine(outcome.Message);
         }
@@ -723,9 +727,11 @@ public static class Program
                                                            --issue: link the tracker's issue, whose title is the default)
           list                                             List unfinished workshops
           abandon <id> [--reason "..."] [--yes]            Delete a task that will not be merged (archived with a reason)
-          close <id>                                       Archive a merged task (a study: one with no own commits
+          close <id> [--discard-uncommitted]               Archive a merged task (a study: one with no own commits
                                                            and a close summary in its report), then clean it up;
                                                            closes the issue that start --issue linked
+                                                           (uncommitted files refuse it with exit 3 and are listed;
+                                                           --discard-uncommitted deletes them, as a study always does)
           archive list | show <id>                         The archived tasks, newest closed first, or one with its req file
                                                            and verification results
           issue list [--assignee @me] [--label <label>]... [--search "<text>"] [--limit 100] ...
@@ -744,8 +750,9 @@ public static class Program
           target                                           Check, run, and commit the target tests (starts the lock)
           lock check [--staged|--head] [--base <ref>] [--message-file <file>] | lock list
                                                            Compare locked tests with the target commit
-          verify record <case> <result> [--evidence <path>] [--note "..."] [--by developer|verifier|session]
-                                                           Record a verification result for HEAD (--by: who verified; session by default)
+          verify record <case> <result> [--evidence <path>] [--note "..."] [--by developer|verifier|session] [--commit <sha>]
+                                                           Record a verification result for HEAD (--by: who verified; session by default;
+                                                           --commit: the full sha that was inspected, refused when HEAD is another commit)
           verify list                                      Every acceptance case with its newest result and whether it covers HEAD
           lessons add --kind <slug> --scope <project|sforge> --what "..." [--where "..."] [--fix "..."]
                                                            Record a correction (kept on this machine only)

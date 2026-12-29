@@ -119,6 +119,75 @@ public class RoleAndSessionTests
         Assert.Equal("idle", c["state"]!.GetValue<string>());
     }
 
+    /// <summary>
+    /// A hook input that Claude Code 2.1.358 sends from inside a subagent: the session id of the session that spawned it,
+    /// with the subagent's own agent_id and agent_type.
+    /// </summary>
+    private static string SubagentInput(string cwd, string sessionId, string? source = null)
+    {
+        var input = new JsonObject
+        {
+            ["session_id"] = sessionId,
+            ["cwd"] = cwd,
+            ["agent_id"] = "a6a3d06b0557e659f",
+            ["agent_type"] = "sforge:implementer",
+        };
+        if (source is not null)
+        {
+            input["source"] = source;
+        }
+
+        return input.ToJsonString();
+    }
+
+    [Fact]
+    [Trait("AC", "session-role.subagent-compact")]
+    public void SubagentCompaction_WritesNoRecordForASessionWithoutOne()
+    {
+        using var w = new MeetingWorkshop();
+
+        ClaudeHooks.RecordSessionStart(SubagentInput(w.Worktree, "L", "compact"), MeetingWorkshop.Lead, T0);
+
+        Assert.Null(SessionStates.Load(new Workshop(w.Worktree), "L"));
+
+        ClaudeHooks.RecordState(HookInput(w.Worktree, "L"), AgentState.Running, MeetingWorkshop.Lead, T0.AddMinutes(1));
+        Assert.Equal("lead", SessionFile(w, "L")["role"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [Trait("AC", "session-role.subagent-keeps-record")]
+    [InlineData(null, "lead", "running")]
+    [InlineData(null, "lead", "waiting")]
+    [InlineData(null, "lead", "idle")]
+    [InlineData(null, "lead", "session-start")]
+    [InlineData("sforge:ui-ux", "ui-ux", "running")]
+    [InlineData("sforge:ui-ux", "ui-ux", "waiting")]
+    [InlineData("sforge:ui-ux", "ui-ux", "idle")]
+    [InlineData("sforge:ui-ux", "ui-ux", "session-start")]
+    public void SubagentHook_KeepsTheRecordOfItsSession(string? sessionAgent, string role, string hook)
+    {
+        using var w = new MeetingWorkshop();
+        // One finished turn, then a state that differs from the one the subagent's hook would write.
+        var state = hook == "running" ? AgentState.Waiting : AgentState.Running;
+        ClaudeHooks.RecordState(HookInput(w.Worktree, "S", sessionAgent), AgentState.Idle, MeetingWorkshop.Lead, T0);
+        ClaudeHooks.RecordState(HookInput(w.Worktree, "S", sessionAgent), state, MeetingWorkshop.Lead, T0.AddMinutes(1));
+
+        if (hook == "session-start")
+        {
+            ClaudeHooks.RecordSessionStart(SubagentInput(w.Worktree, "S", "startup"), MeetingWorkshop.Lead, T0.AddMinutes(2));
+        }
+        else
+        {
+            ClaudeHooks.RecordState(
+                SubagentInput(w.Worktree, "S"), Enum.Parse<AgentState>(hook, ignoreCase: true), MeetingWorkshop.Lead, T0.AddMinutes(2));
+        }
+
+        var session = SessionStates.Load(new Workshop(w.Worktree), "S")!;
+        Assert.Equal(role, session.Role);
+        Assert.Equal(SessionStates.ToKey(state), session.State);
+        Assert.Equal(1, session.Stops);
+    }
+
     private static string EditInput(string cwd, string filePath) =>
         new JsonObject
         {

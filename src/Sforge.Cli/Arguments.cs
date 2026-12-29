@@ -7,7 +7,7 @@ namespace Sforge.Cli;
 public sealed class Arguments
 {
     private static readonly HashSet<string> Switches =
-        ["json", "yes", "replace-hooks-path", "help", "staged", "head", "all", "dry-run", "new"];
+        ["json", "yes", "replace-hooks-path", "help", "staged", "head", "all", "dry-run", "new", "discard-uncommitted"];
 
     // Every value of each option in order; a repeated option keeps them all.
     private readonly Dictionary<string, List<string>> _options = new(StringComparer.Ordinal);
