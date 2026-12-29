@@ -33,7 +33,9 @@ public static partial class UiTool
     // clicks land in the wrong place. Once per process, before any UI Automation call.
     static UiTool() => SetProcessDpiAwarenessContext(PerMonitorAwareV2);
 
-    public static Outcome Launch(string sessionFile, string executable, string? arguments, string? workingDirectory, TimeSpan timeout)
+    /// <param name="showBanner">Shows the test banner for the process id of the app; null shows none.</param>
+    public static Outcome Launch(string sessionFile, string executable, string? arguments, string? workingDirectory, TimeSpan timeout,
+        Func<int, BannerStatus>? showBanner = null)
     {
         if (!File.Exists(executable))
         {
