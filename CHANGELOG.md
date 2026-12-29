@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.7.0 (2026-12-29)
+
+### Features
+
+- refuse a result when HEAD is not the inspected commit (#37)
+
+### Fixes
+
+- refuse to delete uncommitted files (#38)
+- keep a working session running when it compacts (#39)
+- keep the lead's role when a subagent compacts (#40)
+
 ## v0.6.1 (2026-12-20)
 
 ### Fixes
