@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.8.0 (2026-12-29)
+
+### Features
+
+- show a test banner while sforge ui drives an app (#41)
+
 ## v0.7.0 (2026-12-29)
 
 ### Features
