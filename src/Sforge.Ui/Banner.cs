@@ -1,6 +1,9 @@
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
+using System.Globalization;
+using System.Text;
 using Sforge.Core.Config;
 using Sforge.Core.Repo;
 
@@ -85,5 +88,51 @@ public static class BannerImage
 /// <summary>Starts the process that shows the banner while the app under test runs.</summary>
 public static class BannerProcess
 {
-    public static BannerStatus Show(string sforgeExecutable, int appProcessId, string text) => throw new NotImplementedException();
+    private static readonly TimeSpan AnswerTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>Never throws: a launch goes on without its banner.</summary>
+    public static BannerStatus Show(string sforgeExecutable, int appProcessId, string text)
+    {
+        try
+        {
+            var info = new ProcessStartInfo(sforgeExecutable,
+                ["ui", "banner", "--pid", appProcessId.ToString(CultureInfo.InvariantCulture), "--text", text])
+            {
+                // Not the current folder, which nobody could delete while the banner is there.
+                WorkingDirectory = Path.GetDirectoryName(sforgeExecutable),
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+            };
+            using var banner = Process.Start(info)!;
+            var shown = false;
+            try
+            {
+                var answer = banner.StandardOutput.ReadLineAsync();
+                if (!answer.Wait(AnswerTimeout))
+                {
+                    return BannerStatus.Failed($"The banner process did not answer within {AnswerTimeout.TotalSeconds:0} s.");
+                }
+
+                shown = answer.Result == BannerWindow.ShownAnswer;
+                return shown
+                    ? BannerStatus.Shown(banner.Id)
+                    : BannerStatus.Failed(answer.Result ?? "The banner process ended without an answer.");
+            }
+            finally
+            {
+                if (!shown)
+                {
+                    // Otherwise a slow process could still show its banner after the launch reported none.
+                    banner.Kill();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            return BannerStatus.Failed(ex.GetBaseException().Message);
+        }
+    }
 }

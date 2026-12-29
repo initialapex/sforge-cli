@@ -64,8 +64,10 @@ public static partial class UiTool
         var session = new UiSession(app.ProcessId, Path.GetFullPath(executable), DateTimeOffset.Now);
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(sessionFile))!);
         File.WriteAllText(sessionFile, JsonSerializer.Serialize(session, JsonOptions));
-        return Outcome.Ok($"Launched {Path.GetFileName(executable)} (process {app.ProcessId}): \"{window.Title}\".",
-            new { processId = app.ProcessId, title = window.Title });
+        var banner = showBanner?.Invoke(app.ProcessId) ?? BannerStatus.Off;
+        var warning = banner.Error is null ? string.Empty : $"\nWarning: the test banner is not shown: {banner.Error}";
+        return Outcome.Ok($"Launched {Path.GetFileName(executable)} (process {app.ProcessId}): \"{window.Title}\".{warning}",
+            new { processId = app.ProcessId, title = window.Title, banner });
     }
 
     /// <summary>Is the launched app worth driving: running, responding, with a window.</summary>
