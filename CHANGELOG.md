@@ -4,11 +4,11 @@
 
 ### Features
 
-- refuse a result when HEAD is not the inspected commit (#37)
+- `verify record --commit`: refuse a result when HEAD is not the inspected commit (#37)
 
 ### Fixes
 
-- refuse to delete uncommitted files (#38)
+- refuse to close a workshop with uncommitted files, unless `--discard-uncommitted` says to delete them (#38)
 - keep a working session running when it compacts (#39)
 - keep the lead's role when a subagent compacts (#40)
 
