@@ -144,8 +144,8 @@ public static partial class ReleasePlan
 
     /// <summary>
     /// last-release-tag: the highest final tag <c>vX.Y.Z</c> merged into the main branch or the base branch (the remote
-    /// ones when they exist), or into <paramref name="head"/>. Git Flow tags a release on main's merge commit, which the
-    /// base branch never contains: it gets the release branch merged back.
+    /// ones when they exist), or into <paramref name="head"/>. A release is tagged on main's merge commit. The base
+    /// branch lacks the tags of older releases: finish then merged the release branch back, not main.
     /// </summary>
     internal static string? LastRelease(GitRunner git, SforgeConfig config, string? head = null)
     {

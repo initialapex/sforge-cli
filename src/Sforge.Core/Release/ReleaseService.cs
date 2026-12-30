@@ -11,8 +11,8 @@ namespace Sforge.Core.Release;
 /// <summary>
 /// The release flow (W-12, W-12a): <c>release start</c> opens a <c>release/vX.Y.Z</c> workshop with the version
 /// set and the changelog written; <c>release tag</c> tags pre-releases; <c>release finish</c> merges a release or
-/// hotfix into main, tags it, merges it back into develop, pushes, and cleans up. Finishing is class A: without
-/// <c>--yes</c> it only lists the actions.
+/// hotfix into main, tags it, packages the tag, merges main back into develop, pushes, and cleans up. Finishing is
+/// class A: without <c>--yes</c> it only lists the actions.
 /// </summary>
 public static partial class ReleaseService
 {
@@ -233,12 +233,19 @@ public static partial class ReleaseService
             problems.Add($"{config.Changelog} has no section for {tag}.");
         }
 
-        // The packages shown for confirmation must be those of the commit being released.
+        var git = new GitRunner(root);
+        var remote = git.HasRemote(config.Remote);
         var head = task.Run("rev-parse", "HEAD").Output.Trim();
-        var packages = LoadPackages(workshop);
-        if (packages is not null && !packages.Commit.Equals(head, StringComparison.OrdinalIgnoreCase))
+        var (tagStep, moveTag, tagProblem) = PlanTag(git, config, remote ? config.Remote : null, tag, head);
+        if (tagProblem is not null)
         {
-            problems.Add($"The packages were made from another commit ({packages.Commit[..7]}, HEAD is {head[..7]}): run sforge release package again.");
+            problems.Add(tagProblem);
+        }
+
+        var command = PackageCommand(task, config, workshop.WorktreePath, version);
+        if (command.Error is not null)
+        {
+            problems.Add(command.Error);
         }
 
         if (problems.Count > 0)
@@ -246,12 +253,14 @@ public static partial class ReleaseService
             return Outcome.Error("The release cannot finish yet:\n- " + string.Join("\n- ", problems));
         }
 
-        var remote = new GitRunner(root).HasRemote(config.Remote);
         var steps = new List<string>
         {
             $"merge {branch} into {config.MainBranch} (--no-ff)",
-            $"tag {tag} on {config.MainBranch}",
-            $"merge {branch} into {config.BaseBranch} (--no-ff)",
+            tagStep,
+            command.Start is null
+                ? $"package {tag}: no package ({NoPackageCommand})"
+                : $"package {tag} from a clean checkout of the tag ({command.Display}) into .sforge/packages/{tag}",
+            $"merge {config.MainBranch} into {config.BaseBranch} (--no-ff)",
         };
         if (remote)
         {
@@ -261,26 +270,44 @@ public static partial class ReleaseService
         steps.Add($"remove the workshop and the branch {branch}" + (remote ? " (also on the remote)" : string.Empty));
         if (!confirmed)
         {
-            var packageLines = packages?.Packages.Select(p => $"Package: {Path.GetFileName(p.Path)} {p.Sha256}").ToList() ?? [];
-            var packageText = packageLines.Count == 0 ? string.Empty : $"\nPackages of {head[..7]}:\n- " + string.Join("\n- ", packageLines);
+            var trial = command.Start is null ? string.Empty : "\n" + DescribeTrial(LoadPackages(workshop), head);
             return Outcome.NeedsConfirmation(
-                $"Finishing {tag} does these class A actions:\n- " + string.Join("\n- ", steps) + packageText + "\nAsk the developer; run again with --yes.",
-                new { tag, steps, packages = packages?.Packages ?? [] });
+                $"Finishing {tag} does these class A actions:\n- " + string.Join("\n- ", steps) + trial + "\nAsk the developer; run again with --yes.",
+                new { tag, steps });
         }
 
-        var git = new GitRunner(root);
-        var trailer = $"Sforge-Task: {ReqFile.Load(workshop.ReqPath).Id}";
-        var merged = MergeInto(git, config.MainBranch, branch, $"Merge branch '{branch}' into {config.MainBranch}", trailer)
-                     ?? Tagged(git, config.MainBranch, tag)
-                     ?? MergeInto(git, config.BaseBranch, branch, $"Merge branch '{branch}' into {config.BaseBranch}", trailer);
-        if (merged is not null)
+        IReadOnlyList<PackageFile> packages = [];
+        string? stopped;
+        try
         {
-            return Outcome.Error(merged);
+            var trailer = $"Sforge-Task: {ReqFile.Load(workshop.ReqPath).Id}";
+            stopped = MergeInto(git, config.MainBranch, branch, trailer) ?? Tagged(git, config.MainBranch, tag, moveTag);
+            if (stopped is null)
+            {
+                (packages, stopped) = PackageTag(root, tag);
+            }
+
+            stopped ??= MergeInto(git, config.BaseBranch, config.MainBranch, trailer);
+        }
+        catch (Exception ex)
+        {
+            stopped = ex.Message;
+        }
+
+        if (stopped is not null)
+        {
+            return Outcome.Error($"{stopped}\nNothing was pushed. Fix the cause (a fix of the release itself: commit it on {branch}), then run sforge release finish again: "
+                + "it keeps the merges already done, and moves the local tag when the release has new commits.");
         }
 
         if (remote)
         {
-            git.Run("push", "-q", config.Remote, config.MainBranch, config.BaseBranch, tag);
+            var pushed = git.TryRun("push", "-q", "--atomic", config.Remote, config.MainBranch, config.BaseBranch, tag);
+            if (!pushed.Success)
+            {
+                return Outcome.Error($"The push of {config.MainBranch}, {config.BaseBranch}, and {tag} to {config.Remote} failed; the workshop was kept.\n{pushed.StdErr.Trim()}\n"
+                    + $"Fix the cause (when {config.Remote} has newer commits, merge them into the local branch), then run sforge release finish again.");
+            }
         }
 
         if (remote && git.RemoteBranchExists(config.Remote, branch))
@@ -288,10 +315,12 @@ public static partial class ReleaseService
             git.TryRun("push", "-q", config.Remote, "--delete", branch);
         }
 
+        var packageText = packages.Count == 0 ? string.Empty : $"\nPackages of {tag}:\n{Describe(packages)}";
+
         // Windows refuses to delete a folder that is a process's current directory, such as the shell that ran
         // this command inside the workshop, and a failed remove leaves a half-deleted folder. So when run inside
         // the workshop, keep it whole for sforge close; the release itself is done by now.
-        var done = $"Released {tag}:\n- " + string.Join("\n- ", steps.Take(steps.Count - 1));
+        var done = $"Released {tag}:\n- " + string.Join("\n- ", steps.Take(steps.Count - 1)) + packageText;
         var id = ReqFile.Load(workshop.ReqPath).Id;
 
         // archive-release: the req file and the threads go with the worktree, so archive them first.
@@ -303,7 +332,7 @@ public static partial class ReleaseService
             if (archived.ExitCode != ExitCodes.Ok)
             {
                 return Outcome.Ok($"{done}\n{archived.Message}\nThe workshop was kept. After that, from {root} run: sforge close {id}",
-                    new { tag, steps, cleanup = $"sforge close {id}" });
+                    new { tag, steps, packages, cleanup = $"sforge close {id}" });
             }
 
             archive = "\n" + archived.Message;
@@ -313,7 +342,7 @@ public static partial class ReleaseService
         if (IsInside(location.WorktreeTop, workshop.WorktreePath))
         {
             return Outcome.Ok($"{done}\nThe workshop was kept because this command ran inside it. From the main checkout ({root}), run: sforge close {id}",
-                new { tag, steps, cleanup = $"sforge close {id}" });
+                new { tag, steps, packages, cleanup = $"sforge close {id}" });
         }
 
         // A role's background session runs in the workshop folder: stop it first (rc1).
@@ -326,38 +355,78 @@ public static partial class ReleaseService
                 ? TaskService.RerunAdvice(root, "close", id)
                 : $"Close what uses the folder, delete it, then from {root} run:\n  git worktree prune\n  git branch -D {branch}";
             return Outcome.Ok($"{done}\nRemoving the workshop failed ({removed.StdErr.Trim()}). {advice}",
-                new { tag, steps });
+                new { tag, steps, packages });
         }
 
         git.Run("branch", "-D", branch);
-        return Outcome.Ok($"Released {tag}:\n- " + string.Join("\n- ", steps) + archive, new { tag, steps });
+        return Outcome.Ok($"Released {tag}:\n- " + string.Join("\n- ", steps) + packageText + archive, new { tag, steps, packages });
     }
 
+    /// <summary>
+    /// What finish does with the tag. A finish that stopped after tagging is run again: the tag stays when it contains
+    /// <paramref name="head"/>, else it moves to the new merge, but only when the remote says it does not have the tag.
+    /// </summary>
+    private static (string Step, bool Move, string? Problem) PlanTag(GitRunner git, SforgeConfig config, string? remote, string tag, string head)
+    {
+        var local = git.TryRun("rev-parse", "--verify", "--quiet", $"refs/tags/{tag}^{{commit}}");
+        if (local.Success && !git.IsAncestor($"refs/tags/{tag}", config.MainBranch))
+        {
+            return (string.Empty, false, $"The tag {tag} already exists but is not on {config.MainBranch}.");
+        }
+
+        if (local.Success && git.IsAncestor(head, $"refs/tags/{tag}"))
+        {
+            return ($"keep the tag {tag} that is already on {config.MainBranch}", false, null);
+        }
+
+        var asked = remote is null ? null : git.TryRun("ls-remote", "--tags", remote, $"refs/tags/{tag}");
+        if (asked is { Success: true, Output.Length: > 0 })
+        {
+            var why = local.Success ? "without the newest commits of this branch" : "which this repository lacks (git fetch --tags brings it)";
+            return (string.Empty, false, $"{remote} already has the tag {tag}, {why}. A pushed tag is never moved: release the next version instead.");
+        }
+
+        if (!local.Success)
+        {
+            return ($"tag {tag} on {config.MainBranch}", false, null);
+        }
+
+        return asked is { Success: false }
+            ? (string.Empty, false, $"Could not ask {remote} whether the tag {tag} was pushed, and it lacks the newest commits of this branch. A pushed tag is never moved: run again when {remote} answers.\n{asked.StdErr.Trim()}")
+            : ($"move the local tag {tag} (not pushed) from {local.Output[..7]} to the new merge on {config.MainBranch}", true, null);
+    }
+
+    private static string DescribeTrial(PackageRecord? trial, string head) =>
+        trial is null ? "No trial package was made (optional: sforge release package)."
+        : trial.Commit.Equals(head, StringComparison.OrdinalIgnoreCase) ? $"A trial package was made from this commit ({head[..7]})."
+        : $"The trial package is from an older commit ({trial.Commit[..7]}, HEAD is {head[..7]}).";
+
     /// <summary>Merges <paramref name="source"/> into <paramref name="target"/> where target is checked out, or in a temporary worktree.</summary>
-    private static string? MergeInto(GitRunner git, string target, string source, string message, string trailer)
+    private static string? MergeInto(GitRunner git, string target, string source, string trailer)
     {
         return WithCheckout(git, target, checkout =>
         {
-            var result = checkout.TryRun("merge", "--no-ff", "-q", "-m", message, "-m", trailer, source);
+            var result = checkout.TryRun("merge", "--no-ff", "-q", "-m", $"Merge branch '{source}' into {target}", "-m", trailer, source);
             if (result.Success)
             {
                 return null;
             }
 
             checkout.TryRun("merge", "--abort");
-            return $"Merging {source} into {target} stopped; nothing was pushed. Fix the cause by hand, then run release finish again (merges and the tag already done are kept).\n{result.StdErr.Trim()}";
+            return $"Merging {source} into {target} stopped: {(result.StdErr + result.StdOut).Trim()}";
         });
     }
 
-    private static string? Tagged(GitRunner git, string branch, string tag)
+    /// <summary>Tags the branch; a tag that is already there stays unless <paramref name="move"/> is set (<see cref="PlanTag"/>).</summary>
+    private static string? Tagged(GitRunner git, string branch, string tag, bool move)
     {
-        // A finish that stopped after tagging is run again: keep the tag when it is already on the branch.
-        if (git.TryRun("rev-parse", "--verify", "--quiet", $"refs/tags/{tag}").Success)
+        if (!move && git.TryRun("rev-parse", "--verify", "--quiet", $"refs/tags/{tag}").Success)
         {
-            return git.IsAncestor(tag, branch) ? null : $"The tag {tag} already exists but is not on {branch}.";
+            return null;
         }
 
-        var result = git.TryRun("tag", "-a", tag, "-m", $"Release {tag}", branch);
+        string[] force = move ? ["-f"] : [];
+        var result = git.TryRun(["tag", .. force, "-a", tag, "-m", $"Release {tag}", branch]);
         return result.Success ? null : $"Tagging {tag} failed: {result.StdErr.Trim()}";
     }
 
@@ -384,10 +453,16 @@ public static partial class ReleaseService
             }
         }
 
+        return WithTemporaryCheckout(git, [], branch, action);
+    }
+
+    /// <summary>Runs <paramref name="action"/> in a new worktree under the temp folder, removed again whatever happens.</summary>
+    private static string? WithTemporaryCheckout(GitRunner git, string[] options, string reference, Func<GitRunner, string?> action)
+    {
         var temp = Path.Combine(Path.GetTempPath(), "sforge-release-" + Guid.NewGuid().ToString("N")[..8]);
-        git.Run("worktree", "add", "-q", temp, branch);
         try
         {
+            git.Run(["worktree", "add", "-q", .. options, temp, reference]);
             return action(new GitRunner(temp));
         }
         finally
