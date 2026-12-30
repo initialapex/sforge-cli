@@ -68,10 +68,10 @@ public static partial class DoctorService
 
     private static readonly IReadOnlyDictionary<string, string> NoFacts = new Dictionary<string, string>();
 
-    /// <summary>The plugin as <c>claude plugin list</c> reports it; <see cref="Exe"/> is its pinned CLI.</summary>
-    private sealed record PluginInfo(string Id, string Version, string InstallPath)
+    /// <summary>The installed plugin and the folder Claude Code runs it from; <see cref="Exe"/> is its pinned CLI.</summary>
+    private sealed record PluginInfo(string Id, string Version, string Folder)
     {
-        public string Tools => Path.Combine(InstallPath, "tools");
+        public string Tools => Path.Combine(Folder, "tools");
 
         public string Exe => Path.Combine(Tools, "sforge.exe");
     }
@@ -168,17 +168,7 @@ public static partial class DoctorService
         }
 
         var result = tools.Run(PluginListTimeout, "claude", "plugin", "list", "--json");
-        JsonArray? list = null;
-        try
-        {
-            list = result.ExitCode == 0 ? JsonNode.Parse(result.StdOut) as JsonArray : null;
-        }
-        catch (JsonException)
-        {
-            // Reported below as a list that could not be read.
-        }
-
-        if (list is null)
+        if (ParseList(result) is not { } list)
         {
             return (new DoctorItem("plugin", Machine, Block, title, $"claude plugin list --json did not answer: {result.FirstLine}", why, [],
                 NoFacts, null), null);
@@ -195,8 +185,9 @@ public static partial class DoctorService
         }
 
         var id = Text(entry["id"])!;
-        var info = new PluginInfo(id, Text(entry["version"]) ?? string.Empty, Text(entry["installPath"]) ?? string.Empty);
-        var facts = Facts(("id", id), ("version", info.Version), ("installPath", info.InstallPath));
+        var installPath = Text(entry["installPath"]) ?? string.Empty;
+        var info = new PluginInfo(id, Text(entry["version"]) ?? string.Empty, PluginFolder(tools, entry, id) ?? installPath);
+        var facts = Facts(("id", id), ("version", info.Version), ("installPath", installPath));
         if (!Enabled(entry))
         {
             return (new DoctorItem("plugin", Machine, Block, title, $"{id} {info.Version} is installed but disabled.", why, [], facts,
@@ -204,6 +195,37 @@ public static partial class DoctorService
         }
 
         return (new DoctorItem("plugin", Machine, Ok, title, $"{id} {info.Version}", why, [], facts, null), info);
+    }
+
+    /// <summary>
+    /// The folder Claude Code runs the plugin from when that is not <c>installPath</c>; otherwise null. It runs a plugin of
+    /// a local-folder marketplace from that folder, and versions such as 2.1.280 do so without reporting readFromFolder.
+    /// </summary>
+    private static string? PluginFolder(ToolRunner tools, JsonObject entry, string id)
+    {
+        if (Text(entry["readFromFolder"]) is { Length: > 0 } folder)
+        {
+            return folder;
+        }
+
+        var name = id[(id.IndexOf('@') + 1)..];
+        var marketplace = ParseList(tools.Run(PluginListTimeout, "claude", "plugin", "marketplace", "list", "--json"))?
+            .OfType<JsonObject>()
+            .FirstOrDefault(m => Text(m["name"]) == name && Text(m["source"]) == "directory");
+        return Text(marketplace?["path"]) is { Length: > 0 } path ? path : null;
+    }
+
+    /// <summary>The JSON array a command printed; null when the command failed or printed something else.</summary>
+    private static JsonArray? ParseList(ToolResult result)
+    {
+        try
+        {
+            return result.ExitCode == 0 ? JsonNode.Parse(result.StdOut) as JsonArray : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     private static DoctorItem CheckCli(ToolRunner tools, DoctorItem plugin, PluginInfo? info)
