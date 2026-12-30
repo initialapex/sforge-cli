@@ -413,7 +413,8 @@ public static partial class ReleaseService
             }
 
             checkout.TryRun("merge", "--abort");
-            return $"Merging {source} into {target} stopped: {(result.StdErr + result.StdOut).Trim()}";
+            return $"Merging {source} into {target} stopped: {(result.StdErr + result.StdOut).Trim()}\n"
+                + $"For a conflict, merge {source} into {target} by hand (git merge --no-ff {source} on {target}) and commit the result; the next run keeps that merge.";
         });
     }
 
