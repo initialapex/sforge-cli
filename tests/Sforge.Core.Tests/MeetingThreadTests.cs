@@ -84,12 +84,12 @@ public class MeetingThreadTests
         using var w = new MeetingWorkshop();
         var id = w.OpenThread("ui-ux");
 
-        var asked = ThreadCommands.Invite(w.Worktree, id, "implementer", false, MeetingWorkshop.Lead);
+        var asked = ThreadCommands.Invite(w.Worktree, id, "verifier", false, MeetingWorkshop.Lead);
         Assert.Equal(ExitCodes.NeedsConfirmation, asked.ExitCode);
 
-        var confirmed = ThreadCommands.Invite(w.Worktree, id, "implementer", true, MeetingWorkshop.Lead);
+        var confirmed = ThreadCommands.Invite(w.Worktree, id, "verifier", true, MeetingWorkshop.Lead);
         Assert.Equal(ExitCodes.Ok, confirmed.ExitCode);
-        Assert.Contains("implementer", w.ThreadJson(id)["participants"]!.AsArray().Select(p => p!.GetValue<string>()));
+        Assert.Contains("verifier", w.ThreadJson(id)["participants"]!.AsArray().Select(p => p!.GetValue<string>()));
 
         var unknown = ThreadCommands.Open(w.Worktree,
             new ThreadOpenInput("Other", "other", ["nobody"], true), MeetingWorkshop.Lead, T0);
