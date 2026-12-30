@@ -53,6 +53,7 @@ public static class StopReasons
 
 /// <summary>
 /// <c>sforge meet run</c>: calls no model; wakes the role each message names, one at a time, until a stop point.
+/// A message to the lead or the developer stops the run once every role they asked has had its turn (collect-answers).
 /// </summary>
 public static class MeetRunner
 {
@@ -118,7 +119,7 @@ public static class MeetRunner
         var quiet = new List<string>();
         var withoutProgress = 0;
         var runCost = 0m;
-        string? decisionRequest = null;
+        var pending = new PendingStop();
         string reason;
         var exitCode = ExitCodes.Ok;
 
@@ -132,7 +133,7 @@ public static class MeetRunner
                 break;
             }
 
-            var next = NextDelivery(messages, delivered);
+            var next = NextDelivery(messages, delivered, askedOnly: pending.Reason is not null);
             if (next is null)
             {
                 reason = StopReasons.Idle;
@@ -190,43 +191,39 @@ public static class MeetRunner
             known.UnionWith(fresh.Select(m => m.Id));
             posted.AddRange(fresh);
 
-            string? stop = null;
+            var reported = false;
             foreach (var message in fresh)
             {
-                if (message.Kind == MessageKinds.DecisionRequest)
+                if (pending.Add(message) is { } note)
                 {
-                    decisionRequest = message.Id;
-                    stop = StopReasons.DecisionRequest;
-                    notes.Add($"{message.From} asks the developer to decide ({message.Id}): relay the question and post their answer.");
-                    break;
+                    reported = true;
+                    notes.Add(note);
+                }
+                else
+                {
+                    withoutProgress = IsProgress(message, seenRefs, all) ? 0 : withoutProgress + 1;
                 }
 
-                if (message.To.Contains(Participants.Developer))
-                {
-                    stop = StopReasons.Developer;
-                    notes.Add($"{message.From} wrote to the developer ({message.Id}).");
-                    break;
-                }
-
-                if (message.To.Contains(Participants.Lead))
-                {
-                    stop = StopReasons.Lead;
-                    notes.Add($"{message.From} wrote to the lead ({message.Id}).");
-                    break;
-                }
-
-                withoutProgress = IsProgress(message, seenRefs, all) ? 0 : withoutProgress + 1;
                 seenRefs.UnionWith(message.Refs);
             }
 
-            if (stop is null && result.End != TurnEnd.Done)
+            // A failed turn leaves its messages undelivered; when it still reported, its role is not waited for.
+            var handled = reported ? delivered.Union(messageIds.Select(id => Key(id, roleName))).ToHashSet(StringComparer.Ordinal) : delivered;
+            var stop = NextDelivery(all, handled, askedOnly: true) is null ? pending.Reason : null;
+
+            if (result.End != TurnEnd.Done)
             {
-                (stop, exitCode) = result.End switch
+                if (stop is null)
                 {
-                    TurnEnd.Blocked => (StopReasons.Blocked, ExitCodes.Ok),
-                    TurnEnd.Timeout => (StopReasons.Timeout, ExitCodes.Ok),
-                    _ => (StopReasons.Failed, ExitCodes.Error),
-                };
+                    (stop, exitCode) = result.End switch
+                    {
+                        TurnEnd.Blocked => (StopReasons.Blocked, ExitCodes.Ok),
+                        TurnEnd.Timeout => (StopReasons.Timeout, ExitCodes.Ok),
+                        _ => (StopReasons.Failed, ExitCodes.Error),
+                    };
+                }
+
+                // Even when a pending stop gives the reason, the lead must see a role that waits or failed.
                 notes.Add(result.End switch
                 {
                     TurnEnd.Blocked =>
@@ -273,12 +270,12 @@ public static class MeetRunner
 
         var costs = (store.LoadInfo(info.Id) ?? info).Costs;
         return new Outcome(exitCode, text.ToString(),
-            new { thread = info.Id, stopReason = reason, deliveries, messages = posted, decisionRequest, readWithoutAnswer = quiet, runCost, costs });
+            new { thread = info.Id, stopReason = reason, deliveries, messages = posted, decisionRequest = pending.DecisionRequest, readWithoutAnswer = quiet, runCost, costs });
     }
 
     /// <summary>
-    /// Progress (stop-conditions): a proposal, refs the thread has not seen, or an answer to a question. Messages of
-    /// the lead or the developer stop the run before they are counted. Convergence in the req file is not seen here.
+    /// Progress (stop-conditions): a proposal, refs the thread has not seen, or an answer to a question. Messages to
+    /// the lead or the developer are not counted: they end the run. Convergence in the req file is not seen here.
     /// </summary>
     private static bool IsProgress(ThreadMessage message, HashSet<string> seenRefs, IReadOnlyList<ThreadMessage> thread)
     {
@@ -290,11 +287,15 @@ public static class MeetRunner
         return message.ReplyTo is { } replyTo && thread.Any(m => m.Id == replyTo && m.Kind is MessageKinds.Question or MessageKinds.DecisionRequest);
     }
 
-    /// <summary>The role of the oldest undelivered message to a role, with every undelivered message to that role.</summary>
-    private static (string Role, List<string> MessageIds)? NextDelivery(IReadOnlyList<ThreadMessage> messages, HashSet<string> delivered)
+    /// <summary>
+    /// The role of the oldest undelivered message to a role, with every undelivered message to that role. With
+    /// <paramref name="askedOnly"/>, only a message of the lead or the developer chooses the role (asked-roles).
+    /// </summary>
+    private static (string Role, List<string> MessageIds)? NextDelivery(
+        IReadOnlyList<ThreadMessage> messages, HashSet<string> delivered, bool askedOnly)
     {
         string? role = null;
-        foreach (var message in messages)
+        foreach (var message in messages.Where(m => !askedOnly || !IsRole(m.From)))
         {
             role = message.To.FirstOrDefault(r => IsRole(r) && r != message.From && !delivered.Contains(Key(message.Id, r)));
             if (role is not null)
@@ -327,5 +328,44 @@ public static class MeetRunner
         var keys = messageIds.Select(id => Key(id, role)).ToList();
         File.AppendAllLines(Path.Combine(store.FolderOf(threadId), DeliveredFile), keys);
         delivered.UnionWith(keys);
+    }
+
+    /// <summary>The messages to the lead or the developer that end the run once every asked role had its turn.</summary>
+    private sealed class PendingStop
+    {
+        /// <summary>The strongest reason first (stop-reason-order).</summary>
+        private static readonly string[] Order = [StopReasons.DecisionRequest, StopReasons.Developer, StopReasons.Lead];
+
+        private readonly HashSet<string> _reasons = [];
+
+        public string? Reason => Order.FirstOrDefault(_reasons.Contains);
+
+        /// <summary>The id of the first decision request.</summary>
+        public string? DecisionRequest { get; private set; }
+
+        /// <summary>Keeps <paramref name="message"/> and returns its note, or null when it does not end the run.</summary>
+        public string? Add(ThreadMessage message)
+        {
+            if (message.Kind == MessageKinds.DecisionRequest)
+            {
+                DecisionRequest ??= message.Id;
+                _reasons.Add(StopReasons.DecisionRequest);
+                return $"{message.From} asks the developer to decide ({message.Id}): relay the question and post their answer.";
+            }
+
+            if (message.To.Contains(Participants.Developer))
+            {
+                _reasons.Add(StopReasons.Developer);
+                return $"{message.From} wrote to the developer ({message.Id}).";
+            }
+
+            if (message.To.Contains(Participants.Lead))
+            {
+                _reasons.Add(StopReasons.Lead);
+                return $"{message.From} wrote to the lead ({message.Id}).";
+            }
+
+            return null;
+        }
     }
 }
