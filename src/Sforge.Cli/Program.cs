@@ -796,8 +796,11 @@ public static class Program
                                                            Talk to a device over a serial port (run 'sforge serial' for options)
           release plan [--pre alpha|beta|rc] | start --version X.Y.Z | tag alpha|beta|rc | package [--version X.Y.Z] | finish [--yes]
                                                            Plan the version, start the release branch, tag a pre-release, package, finish
-                                                           (package makes the zips with their SHA256; finish merges into main, tags,
-                                                           merges back into develop, and pushes)
+                                                           (finish merges into main, tags, packages a clean checkout of the tag,
+                                                           merges main back into develop, pushes all at once, and cleans up; the
+                                                           zips stay in .sforge/packages/vX.Y.Z and are listed with their SHA256.
+                                                           When it stops before the push, fix the cause and run it again.
+                                                           package on the release branch is an optional trial, not to be published)
                                                            "preReleases": false in .sforge.json refuses alpha, beta, rc,
                                                            and pre-release versions
           version check [--scripts <folder>] [--package-scripts <folder>]
