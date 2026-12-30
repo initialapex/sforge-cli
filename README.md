@@ -54,6 +54,38 @@ about that session id; the times stay those of the hooks. A session that claude 
 `CLAUDE_CONFIG_DIR` (default `~/.claude`) holds its transcript; otherwise it may belong to another config folder. Then,
 and when claude gives no usable answer within 3 seconds, the state in the file is shown.
 
+### Carrying a result over: `sforge verify carry`
+
+A result covers only the commit it names, so a new commit outdates it. `sforge verify carry <case> --from <full sha>
+--reason "..."` lets the newest pass of an `agent` or `manual` case cover HEAD without a new check. The CLI does not
+analyze the diff: whoever carries the case has checked that the changes from `--from` to HEAD do not affect it, and
+says why in the reason. When that is unclear, verify the case again.
+
+It exits `1` and writes nothing when the case is `auto` (or has no level), the newest result is not `PASS` or
+`PASS+NOTES` or already covers HEAD, a `manual` case was not passed by the developer, or `--from` is not the commit of
+the real check or not an ancestor of HEAD. `--from` stays the commit of the real check when the result was carried
+before: after a carry from A to B, the carry to C takes `--from A`, and its reason covers all changes from A to C.
+
+Each result in `.sforge/verify.json`, and `latest` in `sforge verify list --json`, has the field `carried`: null for a
+check at `commit`, else where the result comes from:
+
+```json
+"result": "PASS",
+"commit": "<full sha of HEAD at the carry>",
+"by": "developer",
+"carried": {
+  "verifiedCommit": "<full sha of the real check>",
+  "verifiedAt": "2026-12-06T09:30:00+08:00",
+  "by": "verifier",
+  "reason": "The diff only touches the export"
+}
+```
+
+`commit` is the commit that the result covers and `recordedAt` the time of the carry; `result`, `by`, `evidence`, and
+`note` are those of the real check, and `carried.by` is who carried it over. Files of an older CLI have no `carried`
+field. `sforge verify list`, `sforge check pr` (also in `data.carried`), and `sforge pr body` name each carried case
+with its verified commit and reason.
+
 ### Submodules in `sforge check pr` and `sforge pr submodules`
 
 A root PR may open only when every submodule pointer the task changed (between the merge base with the base branch
