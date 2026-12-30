@@ -122,8 +122,8 @@ before the tag exists, so do not publish them.
 When a step before the push fails, nothing is pushed and the workshop stays. Fix the cause, commit a fix of the release
 itself on its branch, and run `sforge release finish` again. It keeps the merges already done and a tag that contains
 the newest commit of the branch; otherwise it moves the local tag to the new merge. A pushed tag is never moved: when
-the move is needed but the remote has the tag or cannot be asked, finish refuses before any merge. After a rejected push, merge the newer
-remote commits into the local branch and run it again.
+the move is needed but the remote has the tag or cannot be asked, finish refuses before any merge. After a rejected
+push, merge the newer remote commits into the local branch and run it again.
 
 ### Final versions only: `"preReleases": false`
 
