@@ -209,7 +209,9 @@ public static class MeetRunner
 
             // A failed turn leaves its messages undelivered; when it still reported, its role is not waited for.
             var handled = reported ? delivered.Union(messageIds.Select(id => Key(id, roleName))).ToHashSet(StringComparer.Ordinal) : delivered;
-            var stop = NextDelivery(all, handled, askedOnly: true) is null ? pending.Reason : null;
+            // A role that ends badly without reporting names the reason itself, also as the last asked role (failure-stop).
+            var interrupted = result.End != TurnEnd.Done && !reported;
+            var stop = !interrupted && NextDelivery(all, handled, askedOnly: true) is null ? pending.Reason : null;
 
             if (result.End != TurnEnd.Done)
             {
