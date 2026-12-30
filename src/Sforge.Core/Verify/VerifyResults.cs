@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Sforge.Core.Git;
 using Sforge.Core.Tasks;
 
@@ -25,7 +26,12 @@ public sealed record CaseResult(
     string? Evidence,
     string? Note,
     DateTimeOffset RecordedAt,
-    CarriedResult? Carried = null);
+    CarriedResult? Carried = null)
+{
+    /// <summary>The commit at which the case was really checked: <see cref="Commit"/>, unless the result was carried.</summary>
+    [JsonIgnore]
+    public string VerifiedCommit => Carried?.VerifiedCommit ?? Commit;
+}
 
 /// <summary>
 /// The verification results of a workshop: <c>.sforge/verify.json</c>, never committed. Only the newest
@@ -129,6 +135,9 @@ public sealed class VerifyResults
 
     public static bool IsPass(string result) => result is "PASS" or "PASS+NOTES";
 
+    /// <summary>Only agent and manual cases can be carried; an auto case (also one without a level) runs again at HEAD.</summary>
+    internal static bool CanCarry(string? level) => level is "agent" or "manual";
+
     private static bool IsFullSha(string text) => text.Length is 40 or 64 && text.All(char.IsAsciiHexDigit);
 
     /// <summary>
@@ -178,7 +187,69 @@ public sealed class VerifyResults
     /// covers HEAD. <paramref name="inspectedCommit"/> as in <see cref="Record"/>.
     /// </summary>
     public static Outcome Carry(string directory, string caseId, string? from, string? reason, string? by, DateTimeOffset now,
-        string? inspectedCommit = null) => throw new NotImplementedException();
+        string? inspectedCommit = null)
+    {
+        if (from is null || !IsFullSha(from))
+        {
+            return Outcome.Error($"--from needs the full sha of the commit where the case was verified (40 or 64 hex digits), not '{from}'.");
+        }
+
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            return Outcome.Error("--reason is needed: say why the changes since --from do not affect the case.");
+        }
+
+        if (!TryPrepare(directory, caseId, by, inspectedCommit, out var request, out var refusal))
+        {
+            return refusal;
+        }
+
+        var (workshop, level, who) = request;
+        if (!CanCarry(level))
+        {
+            return Outcome.Error($"'{caseId}' is not an agent or manual case: run it again at HEAD instead of carrying its result.");
+        }
+
+        return Write(workshop, caseId, inspectedCommit, (results, head) =>
+        {
+            var newest = results.Latest().GetValueOrDefault(caseId);
+            if (newest is null)
+            {
+                return Outcome.Error($"'{caseId}' has no verification result to carry.");
+            }
+
+            if (!IsPass(newest.Result))
+            {
+                return Outcome.Error($"The newest result of '{caseId}' is {newest.Result}: only a pass can be carried.");
+            }
+
+            if (newest.Commit == head)
+            {
+                return Outcome.Error($"The newest result of '{caseId}' already covers HEAD {head[..7]}: nothing to carry.");
+            }
+
+            if (level == "manual" && newest.By != "developer")
+            {
+                return Outcome.Error($"'{caseId}' is a manual case that {newest.By} passed: only a pass of the developer can be carried.");
+            }
+
+            var verified = newest.VerifiedCommit;
+            if (!string.Equals(from, verified, StringComparison.OrdinalIgnoreCase))
+            {
+                return Outcome.Error($"'{caseId}' was verified at {verified}, not at --from {from}. Check the changes since {verified} and pass that commit.");
+            }
+
+            if (!new GitRunner(workshop.WorktreePath).IsAncestor(verified, head))
+            {
+                return Outcome.Error($"{verified} is not an ancestor of HEAD {head[..7]}: verify '{caseId}' again.");
+            }
+
+            var origin = new CarriedResult(verified, newest.Carried?.VerifiedAt ?? newest.RecordedAt, who, reason.Trim());
+            results.Results.Add(newest with { Level = level, Commit = head, RecordedAt = now, Carried = origin });
+            return Outcome.Ok($"{caseId}: {newest.Result} of {verified[..7]} carried over to {head[..7]} (by {who}).",
+                new { caseId, result = newest.Result, commit = head, carried = origin });
+        });
+    }
 
     /// <summary>Where a new result goes, the case's level in the req file, and who writes it.</summary>
     private sealed record WriteRequest(Workshop Workshop, string Level, string Who);

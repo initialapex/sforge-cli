@@ -239,6 +239,7 @@ public static class Program
                     "list" => Write(VerifyList.Run(cwd), parsed, stdout, stderr),
                     _ => UsageError(stderr,
                         "Usage: sforge verify record <case id> <PASS|PASS+NOTES|FAIL|INCONCLUSIVE> [--evidence <path>] [--note \"...\"] [--by developer|verifier|session] [--commit <sha>]\n" +
+                        "       sforge verify carry <case id> --from <full sha> --reason \"...\" [--by developer|verifier|session] [--commit <sha>]\n" +
                         "       sforge verify list"),
                 };
             case "req":
@@ -774,6 +775,10 @@ public static class Program
           verify record <case> <result> [--evidence <path>] [--note "..."] [--by developer|verifier|session] [--commit <sha>]
                                                            Record a verification result for HEAD (--by: who verified; session by default;
                                                            --commit: the full sha that was inspected, refused when HEAD is another commit)
+          verify carry <case> --from <full sha> --reason "..." [--by developer|verifier|session] [--commit <sha>]
+                                                           Let the newest pass of an unaffected agent or manual case cover HEAD
+                                                           (--from: the commit where it was verified; --by: who carries it over;
+                                                           --commit: as above)
           verify list                                      Every acceptance case with its newest result and whether it covers HEAD
           lessons add --kind <slug> --scope <project|sforge> --what "..." [--where "..."] [--fix "..."]
                                                            Record a correction (kept on this machine only)
