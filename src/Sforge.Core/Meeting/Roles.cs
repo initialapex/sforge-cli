@@ -51,9 +51,13 @@ public static class RoleCatalog
 
     public static IReadOnlyList<RoleDefinition> BuiltIn { get; } =
     [
-        new("implementer", "sforge:implementer", RoleAccess.Code, null, ["implement"]),
+        new("implementer", "sforge:implementer", RoleAccess.Code, null, ["spec", "implement"]),
         new("verifier", "sforge:verifier", RoleAccess.Read, null, ["verify"]),
         new("ui-ux", "sforge:ui-ux", RoleAccess.Scratch, null, ["spec"]),
+        new("art-design", "sforge:art-design", RoleAccess.Read, null, ["spec"]),
+        new("software-architect-designer", "sforge:software-architect-designer", RoleAccess.Read, null, ["spec"]),
+        new("normal-user", "sforge:normal-user", RoleAccess.Read, null, ["spec"]),
+        new("pro-user", "sforge:pro-user", RoleAccess.Read, null, ["spec"]),
     ];
 
     /// <summary>The roles in effect, or the problems of the settings (each names the role and the field).</summary>
@@ -129,8 +133,12 @@ public static class RoleCommands
             return error;
         }
 
-        var lines = roles!.Select(r =>
-            $"{r.Name,-14} {r.Agent,-22} {r.AccessKey,-8} {r.Model ?? "(default)",-10} {(r.Phases.Count == 0 ? "-" : string.Join(",", r.Phases))}");
+        var rows = roles!.Select(r => new[]
+        {
+            r.Name, r.Agent, r.AccessKey, r.Model ?? "(default)", r.Phases.Count == 0 ? "-" : string.Join(",", r.Phases),
+        }).ToList();
+        var widths = Enumerable.Range(0, rows[0].Length).Select(column => rows.Max(row => row[column].Length)).ToList();
+        var lines = rows.Select(row => string.Join(" ", row.Select((cell, column) => cell.PadRight(widths[column]))).TrimEnd());
         return Outcome.Ok(string.Join("\n", lines), new
         {
             roles = roles!.Select(r => new { name = r.Name, agent = r.Agent, access = r.AccessKey, model = r.Model, phases = r.Phases }),
