@@ -11,7 +11,9 @@ public static class PrCommands
     private static readonly string[] ImageExtensions = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".mov", ".webm"];
 
     /// <summary>The conditions for opening a PR; an empty list means it may open.</summary>
-    public static IReadOnlyList<string> Problems(Workshop workshop)
+    public static IReadOnlyList<string> Problems(Workshop workshop) => Evaluate(workshop).Problems;
+
+    private static (IReadOnlyList<string> Problems, IReadOnlyList<CaseVerification> Cases) Evaluate(Workshop workshop)
     {
         var problems = new List<string>();
         var req = ReqFile.Load(workshop.ReqPath);
@@ -21,7 +23,8 @@ public static class PrCommands
         }
 
         var head = new GitRunner(workshop.WorktreePath).Run("rev-parse", "HEAD").Output;
-        problems.AddRange(VerifyList.Evaluate(req, VerifyResults.Load(workshop), head).Select(c => c.Problem).OfType<string>());
+        var cases = VerifyList.Evaluate(req, VerifyResults.Load(workshop), head);
+        problems.AddRange(cases.Select(c => c.Problem).OfType<string>());
 
         var locked = LockCommands.Check(workshop.WorktreePath, LockCheckMode.Head, null, null);
         if (locked.ExitCode != ExitCodes.Ok)
@@ -30,7 +33,7 @@ public static class PrCommands
         }
 
         problems.AddRange(Submodules.Problems(workshop, req.Base));
-        return problems;
+        return (problems, cases);
     }
 
     public static Outcome Check(string directory)
@@ -41,10 +44,16 @@ public static class PrCommands
             return Outcome.Error($"{directory} is not inside a workshop.");
         }
 
-        var problems = Problems(workshop);
+        var (problems, cases) = Evaluate(workshop);
+        var carriedCases = VerifyList.CarriedCases(cases).ToList();
+        var data = new
+        {
+            problems,
+            carried = carriedCases.Select(c => new { id = c.Id, verifiedCommit = c.Carried.VerifiedCommit, by = c.Carried.By, reason = c.Carried.Reason }).ToList(),
+        };
         return problems.Count == 0
-            ? Outcome.Ok("The PR may open.", new { problems })
-            : Outcome.Error("The PR may not open yet:\n- " + string.Join("\n- ", problems), new { problems });
+            ? Outcome.Ok(string.Join('\n', carriedCases.Select(c => VerifyList.CarriedItem($"'{c.Id}'", c.Carried)).Prepend("The PR may open.")), data)
+            : Outcome.Error("The PR may not open yet:\n- " + string.Join("\n- ", problems), data);
     }
 
     /// <summary>
@@ -85,18 +94,29 @@ public static class PrCommands
         body.Append("## Verification\n\n| Case | Level | Result | Commit | By | Evidence |\n|------|-------|--------|--------|----|----------|\n");
         var latest = VerifyResults.Load(workshop).Latest();
         var attachments = new List<string>();
+        var carriedItems = new List<string>();
         foreach (var entry in ReqDocument.Section(req.Body, "Acceptance")?.Entries ?? [])
         {
             if (latest.TryGetValue(entry.Name, out var r))
             {
                 body.Append(System.Globalization.CultureInfo.InvariantCulture,
-                    $"| `{entry.Name}` | {r.Level} | {r.Result}{(r.Note is null ? string.Empty : $": {r.Note}")} | {r.Commit[..7]} | {r.By} | {r.Evidence ?? "-"} |\n");
+                    $"| `{entry.Name}` | {r.Level} | {r.Result}{(r.Carried is null ? string.Empty : " (carried)")}{(r.Note is null ? string.Empty : $": {r.Note}")} | {r.VerifiedCommit[..7]} | {r.By} | {r.Evidence ?? "-"} |\n");
                 attachments.AddRange(EvidenceImages(workshop, r.Evidence));
+                if (r.Carried is not null)
+                {
+                    carriedItems.Add(VerifyList.CarriedItem($"`{entry.Name}`", r.Carried));
+                }
             }
             else
             {
                 body.Append(System.Globalization.CultureInfo.InvariantCulture, $"| `{entry.Name}` | {entry.Field("level")} | not verified | - | - | - |\n");
             }
+        }
+
+        if (carriedItems.Count > 0)
+        {
+            body.Append("\nCarried over from an earlier commit, because the changes since then do not affect the case:\n\n");
+            body.AppendJoin('\n', carriedItems).Append('\n');
         }
 
         var baseline = LockService.FindBaseline(git, req.Base ?? "develop");
