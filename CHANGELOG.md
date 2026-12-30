@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.9.0 (2026-12-30)
+
+### Features
+
+- add spec review roles and collect every asked role's answer (#44)
+- carry an unaffected result over to a later commit (#43)
+
+### Fixes
+
+- check the folder that Claude Code runs the plugin from (#42)
+
 ## v0.8.0 (2026-12-29)
 
 ### Features
