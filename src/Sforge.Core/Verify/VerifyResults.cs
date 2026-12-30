@@ -194,7 +194,8 @@ public sealed class VerifyResults
             return Outcome.Error($"--from needs the full sha of the commit where the case was verified (40 or 64 hex digits), not '{from}'.");
         }
 
-        if (string.IsNullOrWhiteSpace(reason))
+        // The argument parser takes the next word as a value, so "--reason --by verifier" arrives here as the reason "--by".
+        if (string.IsNullOrWhiteSpace(reason) || reason.StartsWith("--", StringComparison.Ordinal))
         {
             return Outcome.Error("--reason is needed: say why the changes since --from do not affect the case.");
         }
