@@ -4,12 +4,12 @@
 
 ### Features
 
-- add spec review roles and collect every asked role's answer (#44)
-- carry an unaffected result over to a later commit (#43)
+- `meet`: add four review roles for the spec phase, and collect the answer of every asked role in one `meet run` (#44)
+- `verify carry`: carry an unaffected agent or manual result over to a later commit (#43)
 
 ### Fixes
 
-- check the folder that Claude Code runs the plugin from (#42)
+- `doctor`: check the folder that Claude Code runs the plugin from (#42)
 
 ## v0.8.0 (2026-12-29)
 
