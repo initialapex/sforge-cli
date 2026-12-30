@@ -233,6 +233,9 @@ public static class Program
                     "record" when parsed.Positional.Count >= 4 => Write(VerifyResults.Record(cwd, parsed.Positional[2], parsed.Positional[3],
                         parsed.Option("by"), parsed.Option("evidence"), parsed.Option("note"), DateTimeOffset.Now,
                         inspectedCommit: parsed.Option("commit") ?? (parsed.Flag("commit") ? string.Empty : null)), parsed, stdout, stderr),
+                    "carry" when parsed.Positional.Count >= 3 => Write(VerifyResults.Carry(cwd, parsed.Positional[2],
+                        parsed.Option("from"), parsed.Option("reason"), parsed.Option("by"), DateTimeOffset.Now,
+                        inspectedCommit: parsed.Option("commit") ?? (parsed.Flag("commit") ? string.Empty : null)), parsed, stdout, stderr),
                     "list" => Write(VerifyList.Run(cwd), parsed, stdout, stderr),
                     _ => UsageError(stderr,
                         "Usage: sforge verify record <case id> <PASS|PASS+NOTES|FAIL|INCONCLUSIVE> [--evidence <path>] [--note \"...\"] [--by developer|verifier|session] [--commit <sha>]\n" +

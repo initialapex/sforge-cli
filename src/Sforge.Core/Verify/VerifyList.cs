@@ -6,7 +6,8 @@ using Sforge.Core.Tasks;
 namespace Sforge.Core.Verify;
 
 /// <summary>The newest result of a case as <c>sforge verify list</c> prints it.</summary>
-public sealed record LatestResult(string Result, string Commit, string By, string? Evidence, string? Note, DateTimeOffset RecordedAt);
+public sealed record LatestResult(string Result, string Commit, string By, string? Evidence, string? Note, DateTimeOffset RecordedAt,
+    CarriedResult? Carried = null);
 
 /// <summary>
 /// One acceptance case and its newest result. <see cref="Ok"/> and <see cref="Problem"/> are what <c>check pr</c>
@@ -18,7 +19,7 @@ public sealed record CaseVerification(string Id, string? Level, LatestResult? La
 /// Counts over the cases; every case is in exactly one of ok, unverified, failed (FAIL and INCONCLUSIVE), outdated
 /// (a pass recorded before HEAD), and needsDeveloper (a manual case passed at HEAD by someone else).
 /// </summary>
-public sealed record VerifySummary(int Total, int Ok, int Unverified, int Failed, int Outdated, int NeedsDeveloper);
+public sealed record VerifySummary(int Total, int Ok, int Unverified, int Failed, int Outdated, int NeedsDeveloper, int Carried = 0);
 
 public sealed record VerifyListView(string Head, IReadOnlyList<CaseVerification> Cases, VerifySummary Summary);
 

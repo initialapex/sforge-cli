@@ -5,7 +5,16 @@ using Sforge.Core.Tasks;
 
 namespace Sforge.Core.Verify;
 
-/// <summary>One verification result of an acceptance case, for the commit it covers (T4-7).</summary>
+/// <summary>
+/// Where a carried result comes from: the commit and time of the real check, who carried it over, and why the
+/// changes since that commit do not affect the case.
+/// </summary>
+public sealed record CarriedResult(string VerifiedCommit, DateTimeOffset VerifiedAt, string By, string Reason);
+
+/// <summary>
+/// One verification result of an acceptance case, for the commit it covers (T4-7). With <see cref="Carried"/> the
+/// case was not checked at <see cref="Commit"/>; the other values are those of the real check.
+/// </summary>
 public sealed record CaseResult(
     string Case,
     string Level,
@@ -14,7 +23,8 @@ public sealed record CaseResult(
     string By,
     string? Evidence,
     string? Note,
-    DateTimeOffset RecordedAt);
+    DateTimeOffset RecordedAt,
+    CarriedResult? Carried = null);
 
 /// <summary>
 /// The verification results of a workshop: <c>.sforge/verify.json</c>, never committed. Only the newest
@@ -191,4 +201,10 @@ public sealed class VerifyResults
         Lessons.LessonCommands.RecordVerification(workshop.WorktreePath, caseId, normalized, note, now, lessonsRoot);
         return Outcome.Ok($"{caseId}: {normalized} at {commit[..7]} (by {who}).", new { caseId, result = normalized, commit });
     }
+    /// <summary>
+    /// <c>sforge verify carry</c>: the newest pass of an agent or manual case, checked at <paramref name="from"/>, also
+    /// covers HEAD. <paramref name="inspectedCommit"/> as in <see cref="Record"/>.
+    /// </summary>
+    public static Outcome Carry(string directory, string caseId, string? from, string? reason, string? by, DateTimeOffset now,
+        string? inspectedCommit = null) => throw new NotImplementedException();
 }
