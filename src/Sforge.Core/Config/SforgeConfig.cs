@@ -65,9 +65,10 @@ public sealed class SforgeConfig
     public List<string> VersionFiles { get; set; } = [];
 
     /// <summary>
-    /// Command that writes the release packages and prints each as <c>Package: &lt;path&gt;</c>, run by
-    /// <c>release package</c> through cmd.exe in the worktree root with <c>SFORGE_VERSION</c> set. Empty: the tracked
-    /// <c>New-ReleasePackage.ps1</c> that has its <c>package.psd1</c> beside it, if any.
+    /// Command that writes the release packages and prints each as <c>Package: &lt;path&gt;</c>, run through cmd.exe with
+    /// <c>SFORGE_VERSION</c> set: by <c>release finish</c> in the root of a clean checkout of the tag, by
+    /// <c>release package</c> in the worktree root. Empty: the tracked <c>New-ReleasePackage.ps1</c> that has its
+    /// <c>package.psd1</c> beside it, if any.
     /// </summary>
     public string? PackageCommand { get; set; }
 
