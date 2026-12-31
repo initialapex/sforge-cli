@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.9.0 (2026-12-30)
+## v0.9.0 (2026-12-31)
 
 ### Features
 
@@ -10,6 +10,7 @@
 ### Fixes
 
 - `doctor`: check the folder that Claude Code runs the plugin from (#42)
+- `release finish`: package a clean checkout of the tag, merge main back into develop so that develop contains the tag, and push all at once; the zips and their SHA256 are listed after the finish, no longer in the confirmation (#45)
 
 ## v0.8.0 (2026-12-29)
 
