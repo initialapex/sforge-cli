@@ -139,6 +139,7 @@ public sealed class ReleaseServiceTests : IDisposable
     }
 
     [Fact]
+    [Trait("AC", "release.finish-tag-in-develop")]
     public void Finish_MergesTagsPushesAndCleansUp()
     {
         ReleaseService.Start(_repo.Root, "1.1.0", Now);
@@ -146,9 +147,10 @@ public sealed class ReleaseServiceTests : IDisposable
         var outcome = ReleaseService.Finish(_repo.Root, confirmed: true);
 
         Assert.True(outcome.ExitCode == ExitCodes.Ok, outcome.Message);
-        // Git Flow: the tag is on main's merge commit; develop gets the release branch, not main.
+        // The tag is on main's merge commit, and develop gets main: a version read from the tags is right on both.
         Assert.True(_repo.Git.IsAncestor("v1.1.0", "main"));
-        Assert.True(_repo.Git.IsAncestor("v1.1.0^2", "develop"));
+        Assert.True(_repo.Git.IsAncestor("v1.1.0", "develop"));
+        Assert.Equal(_repo.Git.Run("rev-parse", "main").Output, _repo.Git.Run("rev-parse", "develop^2").Output);
         Assert.Contains("\"version\": \"1.1.0\"", _repo.Git.Run("show", "main:plugin.json").Output);
         Assert.Contains("\"version\": \"1.1.0\"", _repo.Git.Run("show", "develop:plugin.json").Output);
         Assert.Equal(_repo.Git.Run("rev-parse", "main").Output, _origin.Run("rev-parse", "main").Output);
@@ -219,6 +221,59 @@ public sealed class ReleaseServiceTests : IDisposable
     }
 
     [Fact]
+    [Trait("AC", "release.finish-atomic-push")]
+    public void Finish_PushesAllOrNothing_AndRunsAgain()
+    {
+        ReleaseService.Start(_repo.Root, "1.1.0", Now);
+        var other = _repo.CloneOrigin(_origin.WorkingDirectory);
+        other.Run("checkout", "-q", "develop");
+        _repo.Commit(other, "other.txt", "x", "feat: other");
+        other.Run("push", "-q", "origin", "develop");
+        var main = _origin.Run("rev-parse", "main").Output;
+
+        // Through the CLI, which turns every failure into an exit code.
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        var code = Sforge.Cli.Program.Run(["release", "finish", "--yes"], new StringReader(string.Empty), stdout, stderr, _repo.Root);
+
+        Assert.Equal(ExitCodes.Error, code);
+        Assert.Contains("rejected", stdout.ToString() + stderr);
+        Assert.Equal(main, _origin.Run("rev-parse", "main").Output);
+        Assert.False(_origin.TryRun("rev-parse", "--verify", "--quiet", "refs/tags/v1.1.0").Success);
+        Assert.True(Directory.Exists(Worktree));
+
+        _repo.Git.Run("fetch", "-q", "origin");
+        _repo.Git.Run("checkout", "-q", "develop");
+        _repo.Git.Run("merge", "-q", "--no-edit", "origin/develop");
+        _repo.Git.Run("checkout", "-q", "main");
+        var again = ReleaseService.Finish(_repo.Root, confirmed: true);
+
+        Assert.True(again.ExitCode == ExitCodes.Ok, again.Message);
+        foreach (var name in new[] { "main", "develop", "v1.1.0" })
+        {
+            Assert.Equal(_repo.Git.Run("rev-parse", name).Output, _origin.Run("rev-parse", name).Output);
+        }
+    }
+
+    [Fact]
+    [Trait("AC", "release.finish-no-package")]
+    public void Finish_WithoutAPackageCommand_SaysSoAndFinishes()
+    {
+        ReleaseService.Start(_repo.Root, "1.1.0", Now);
+
+        Assert.Contains("no package", ReleaseService.Finish(_repo.Root, confirmed: false).Message, StringComparison.OrdinalIgnoreCase);
+
+        var stdout = new StringWriter();
+        var code = Sforge.Cli.Program.Run(["release", "finish", "--yes", "--json"], new StringReader(string.Empty), stdout, new StringWriter(), _repo.Root);
+
+        Assert.True(code == ExitCodes.Ok, stdout.ToString());
+        Assert.Empty(System.Text.Json.Nodes.JsonNode.Parse(stdout.ToString())!["data"]!["packages"]!.AsArray());
+        Assert.True(_origin.TryRun("rev-parse", "--verify", "--quiet", "refs/tags/v1.1.0").Success);
+        Assert.False(Directory.Exists(Worktree));
+    }
+
+    [Fact]
+    [Trait("AC", "release.finish-hotfix")]
     public void AHotfix_FinishesTheSameWay()
     {
         ReleaseService.Start(_repo.Root, "1.1.0", Now);
@@ -236,7 +291,7 @@ public sealed class ReleaseServiceTests : IDisposable
 
         Assert.True(outcome.ExitCode == ExitCodes.Ok, outcome.Message);
         Assert.True(_repo.Git.IsAncestor("v1.1.1", "main"));
-        Assert.True(_repo.Git.IsAncestor("v1.1.1^2", "develop"));
+        Assert.True(_repo.Git.IsAncestor("v1.1.1", "develop"));
         Assert.Equal("fixed", _repo.Git.Run("show", "develop:fix.txt").Output);
 
         // Run inside the workshop, finish keeps it whole (Windows cannot delete the current directory); close removes it.

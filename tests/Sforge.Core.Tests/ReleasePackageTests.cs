@@ -7,7 +7,7 @@ using Sforge.Core.Versioning;
 
 namespace Sforge.Core.Tests;
 
-/// <summary>release package: the zips of the release commit with their SHA256, shown again by release finish.</summary>
+/// <summary>release package: the zips of the release commit with their SHA256, a trial until the version is tagged.</summary>
 public sealed class ReleasePackageTests : IDisposable
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 6, 0, 0, 0, TimeSpan.Zero);
@@ -174,32 +174,66 @@ public sealed class ReleasePackageTests : IDisposable
     }
 
     [Fact]
-    [Trait("AC", "release.finish-lists-packages")]
-    public void Finish_ListsThePackagesOfTheReleaseCommit()
+    [Trait("AC", "release.finish-plan")]
+    public void Finish_ListsTheStepsInOrder_WithoutAHash()
     {
         StartRelease(PackageScript);
-        Assert.Equal(0, PackageJson(Worktree).Code);
-        var sha = Sha256(Path.Combine(Worktree, "dist", "App-v1.1.0.zip"));
+        _repo.AddOrigin();
 
         var plan = ReleaseService.Finish(Worktree, confirmed: false);
 
         Assert.Equal(ExitCodes.NeedsConfirmation, plan.ExitCode);
-        Assert.Contains($"Package: App-v1.1.0.zip {sha}", plan.Message, StringComparison.Ordinal);
+        string[] steps =
+        [
+            "merge release/v1.1.0 into main (--no-ff)",
+            "tag v1.1.0 on main",
+            "package v1.1.0",
+            "merge main into develop (--no-ff)",
+            "push main, develop, and v1.1.0 to origin",
+            "remove the workshop",
+        ];
+        var positions = steps.Select(s => plan.Message.IndexOf(s, StringComparison.Ordinal)).ToList();
+        Assert.DoesNotContain(-1, positions);
+        Assert.Equal(positions.Order(), positions);
+        Assert.Contains("no trial package", plan.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotMatch("[0-9a-f]{64}", plan.Message);
     }
 
     [Fact]
-    [Trait("AC", "release.finish-lists-packages")]
-    public void Finish_RefusesPackagesOfAnotherCommit()
+    [Trait("AC", "release.finish-plan")]
+    public void Finish_NamesAnOlderTrial_AndDoesNotRefuseIt()
     {
         StartRelease(PackageScript);
         Assert.Equal(0, PackageJson(Worktree).Code);
         var release = new GitRunner(Worktree);
+        var trial = release.Run("rev-parse", "HEAD").Output[..7];
         _repo.Commit(release, "fix.txt", "fix\n", "fix: block the release");
 
         var plan = ReleaseService.Finish(Worktree, confirmed: false);
 
-        Assert.Equal(ExitCodes.Error, plan.ExitCode);
-        Assert.Contains("another commit", plan.Message, StringComparison.Ordinal);
+        Assert.Equal(ExitCodes.NeedsConfirmation, plan.ExitCode);
+        Assert.Contains("older commit", plan.Message, StringComparison.Ordinal);
+        Assert.Contains(trial, plan.Message, StringComparison.Ordinal);
+        Assert.DoesNotMatch("[0-9a-f]{64}", plan.Message);
+    }
+
+    [Fact]
+    [Trait("AC", "release.package-trial")]
+    public void OnTheReleaseBranch_ThePackageIsATrial_AndOnTheTagItIsNot()
+    {
+        StartRelease(PackageScript);
+
+        var (code, _, message) = PackageJson(Worktree);
+
+        Assert.True(code == 0, message);
+        Assert.Contains("trial", message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("release finish", message, StringComparison.Ordinal);
+
+        new GitRunner(Worktree).Run("tag", "v1.1.0");
+        var (tagged, _, taggedMessage) = PackageJson(Worktree);
+
+        Assert.True(tagged == 0, taggedMessage);
+        Assert.DoesNotContain("trial", taggedMessage, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
