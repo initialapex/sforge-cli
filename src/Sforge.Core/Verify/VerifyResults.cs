@@ -1,11 +1,22 @@
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Sforge.Core.Git;
 using Sforge.Core.Tasks;
 
 namespace Sforge.Core.Verify;
 
-/// <summary>One verification result of an acceptance case, for the commit it covers (T4-7).</summary>
+/// <summary>
+/// Where a carried result comes from: the commit and time of the real check, who carried it over, and why the
+/// changes since that commit do not affect the case.
+/// </summary>
+public sealed record CarriedResult(string VerifiedCommit, DateTimeOffset VerifiedAt, string By, string Reason);
+
+/// <summary>
+/// One verification result of an acceptance case, for the commit it covers (T4-7). With <see cref="Carried"/> the
+/// case was not checked at <see cref="Commit"/>; the other values are those of the real check.
+/// </summary>
 public sealed record CaseResult(
     string Case,
     string Level,
@@ -14,7 +25,13 @@ public sealed record CaseResult(
     string By,
     string? Evidence,
     string? Note,
-    DateTimeOffset RecordedAt);
+    DateTimeOffset RecordedAt,
+    CarriedResult? Carried = null)
+{
+    /// <summary>The commit at which the case was really checked: <see cref="Commit"/>, unless the result was carried.</summary>
+    [JsonIgnore]
+    public string VerifiedCommit => Carried?.VerifiedCommit ?? Commit;
+}
 
 /// <summary>
 /// The verification results of a workshop: <c>.sforge/verify.json</c>, never committed. Only the newest
@@ -118,6 +135,9 @@ public sealed class VerifyResults
 
     public static bool IsPass(string result) => result is "PASS" or "PASS+NOTES";
 
+    /// <summary>Only agent and manual cases can be carried; an auto case (also one without a level) runs again at HEAD.</summary>
+    internal static bool CanCarry(string? level) => level is "agent" or "manual";
+
     private static bool IsFullSha(string text) => text.Length is 40 or 64 && text.All(char.IsAsciiHexDigit);
 
     /// <summary>
@@ -133,31 +153,12 @@ public sealed class VerifyResults
             return Outcome.Error($"Unknown result '{result}'. Use {string.Join(", ", ResultValues)}.");
         }
 
-        var who = (by ?? DefaultRecorder).ToLowerInvariant();
-        if (!Recorders.Contains(who))
+        if (!TryPrepare(directory, caseId, by, inspectedCommit, out var request, out var refusal))
         {
-            return Outcome.Error($"Unknown --by '{by}'. Use {string.Join(", ", Recorders)} ({DefaultRecorder} when --by is left out).");
+            return refusal;
         }
 
-        if (inspectedCommit is not null && !IsFullSha(inspectedCommit))
-        {
-            return Outcome.Error($"--commit needs the full sha of the inspected commit (40 or 64 hex digits), not '{inspectedCommit}'.");
-        }
-
-        var workshop = WorkshopCommands.Find(directory);
-        if (workshop is null)
-        {
-            return Outcome.Error($"{directory} is not inside a workshop.");
-        }
-
-        var cases = ReqDocument.Section(ReqFile.Load(workshop.ReqPath).Body, "Acceptance")?.Entries ?? [];
-        var entry = cases.FirstOrDefault(c => c.Name == caseId);
-        if (entry is null)
-        {
-            return Outcome.Error($"No acceptance case '{caseId}' in the req file.");
-        }
-
-        var level = entry.Field("level") ?? "auto";
+        var (workshop, level, who) = request;
         if (level == "manual" && IsPass(normalized) && who != "developer")
         {
             return Outcome.Error($"'{caseId}' is a manual case: only the developer can pass it. Record it with --by developer after they confirm.");
@@ -168,27 +169,156 @@ public sealed class VerifyResults
             return Outcome.Error("PASS+NOTES needs --note.");
         }
 
-        string commit;
-        using (var writing = TryLock(workshop))
+        var outcome = Write(workshop, caseId, inspectedCommit, (results, head) =>
         {
-            if (writing is null)
-            {
-                return Outcome.Error($"{caseId} was not recorded: another process is writing {FileName} (it holds {LockFileName}). Try again.");
-            }
-
-            commit = new GitRunner(workshop.WorktreePath).Run("rev-parse", "HEAD").Output;
-            if (inspectedCommit is not null && !string.Equals(inspectedCommit, commit, StringComparison.OrdinalIgnoreCase))
-            {
-                return Outcome.Stale($"{caseId} was not recorded: HEAD is {commit[..7]}, not the inspected commit {inspectedCommit[..7]}. Check it again at HEAD.",
-                    new { reason = "head-moved", caseId, expected = inspectedCommit, head = commit });
-            }
-
-            var results = Load(workshop);
-            results.Results.Add(new CaseResult(caseId, level, normalized, commit, who, evidence, note, now));
-            results.Save(workshop);
+            results.Results.Add(new CaseResult(caseId, level, normalized, head, who, evidence, note, now));
+            return Outcome.Ok($"{caseId}: {normalized} at {head[..7]} (by {who}).", new { caseId, result = normalized, commit = head });
+        });
+        if (outcome.ExitCode == ExitCodes.Ok)
+        {
+            Lessons.LessonCommands.RecordVerification(workshop.WorktreePath, caseId, normalized, note, now, lessonsRoot);
         }
 
-        Lessons.LessonCommands.RecordVerification(workshop.WorktreePath, caseId, normalized, note, now, lessonsRoot);
-        return Outcome.Ok($"{caseId}: {normalized} at {commit[..7]} (by {who}).", new { caseId, result = normalized, commit });
+        return outcome;
+    }
+
+    /// <summary>
+    /// <c>sforge verify carry</c>: the newest pass of an agent or manual case, checked at <paramref name="from"/>, also
+    /// covers HEAD. <paramref name="inspectedCommit"/> as in <see cref="Record"/>.
+    /// </summary>
+    public static Outcome Carry(string directory, string caseId, string? from, string? reason, string? by, DateTimeOffset now,
+        string? inspectedCommit = null)
+    {
+        if (from is null || !IsFullSha(from))
+        {
+            return Outcome.Error($"--from needs the full sha of the commit where the case was verified (40 or 64 hex digits), not '{from}'.");
+        }
+
+        // The argument parser takes the next word as a value, so "--reason --by verifier" arrives here as the reason "--by".
+        if (string.IsNullOrWhiteSpace(reason) || reason.StartsWith("--", StringComparison.Ordinal))
+        {
+            return Outcome.Error("--reason is needed: say why the changes since --from do not affect the case.");
+        }
+
+        if (!TryPrepare(directory, caseId, by, inspectedCommit, out var request, out var refusal))
+        {
+            return refusal;
+        }
+
+        var (workshop, level, who) = request;
+        if (!CanCarry(level))
+        {
+            return Outcome.Error($"'{caseId}' is not an agent or manual case: run it again at HEAD instead of carrying its result.");
+        }
+
+        return Write(workshop, caseId, inspectedCommit, (results, head) =>
+        {
+            var newest = results.Latest().GetValueOrDefault(caseId);
+            if (newest is null)
+            {
+                return Outcome.Error($"'{caseId}' has no verification result to carry.");
+            }
+
+            if (!IsPass(newest.Result))
+            {
+                return Outcome.Error($"The newest result of '{caseId}' is {newest.Result}: only a pass can be carried.");
+            }
+
+            if (newest.Commit == head)
+            {
+                return Outcome.Error($"The newest result of '{caseId}' already covers HEAD {head[..7]}: nothing to carry.");
+            }
+
+            if (level == "manual" && newest.By != "developer")
+            {
+                return Outcome.Error($"'{caseId}' is a manual case that {newest.By} passed: only a pass of the developer can be carried.");
+            }
+
+            var verified = newest.VerifiedCommit;
+            if (!string.Equals(from, verified, StringComparison.OrdinalIgnoreCase))
+            {
+                return Outcome.Error($"'{caseId}' was verified at {verified}, not at --from {from}. Check the changes since {verified} and pass that commit.");
+            }
+
+            if (!new GitRunner(workshop.WorktreePath).IsAncestor(verified, head))
+            {
+                return Outcome.Error($"{verified} is not an ancestor of HEAD {head[..7]}: verify '{caseId}' again.");
+            }
+
+            var origin = new CarriedResult(verified, newest.Carried?.VerifiedAt ?? newest.RecordedAt, who, reason.Trim());
+            results.Results.Add(newest with { Level = level, Commit = head, RecordedAt = now, Carried = origin });
+            return Outcome.Ok($"{caseId}: {newest.Result} of {verified[..7]} carried over to {head[..7]} (by {who}).",
+                new { caseId, result = newest.Result, commit = head, carried = origin });
+        });
+    }
+
+    /// <summary>Where a new result goes, the case's level in the req file, and who writes it.</summary>
+    private sealed record WriteRequest(Workshop Workshop, string Level, string Who);
+
+    /// <summary>The checks of every writer that do not depend on HEAD or the stored results.</summary>
+    private static bool TryPrepare(string directory, string caseId, string? by, string? inspectedCommit,
+        [NotNullWhen(true)] out WriteRequest? request, [NotNullWhen(false)] out Outcome? refusal)
+    {
+        request = null;
+        refusal = null;
+        var who = (by ?? DefaultRecorder).ToLowerInvariant();
+        if (!Recorders.Contains(who))
+        {
+            refusal = Outcome.Error($"Unknown --by '{by}'. Use {string.Join(", ", Recorders)} ({DefaultRecorder} when --by is left out).");
+            return false;
+        }
+
+        if (inspectedCommit is not null && !IsFullSha(inspectedCommit))
+        {
+            refusal = Outcome.Error($"--commit needs the full sha of the inspected commit (40 or 64 hex digits), not '{inspectedCommit}'.");
+            return false;
+        }
+
+        var workshop = WorkshopCommands.Find(directory);
+        if (workshop is null)
+        {
+            refusal = Outcome.Error($"{directory} is not inside a workshop.");
+            return false;
+        }
+
+        var cases = ReqDocument.Section(ReqFile.Load(workshop.ReqPath).Body, "Acceptance")?.Entries ?? [];
+        var entry = cases.FirstOrDefault(c => c.Name == caseId);
+        if (entry is null)
+        {
+            refusal = Outcome.Error($"No acceptance case '{caseId}' in the req file.");
+            return false;
+        }
+
+        request = new WriteRequest(workshop, entry.Field("level") ?? "auto", who);
+        return true;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="add"/> on the stored results and HEAD while holding the writers' lock, and saves the results
+    /// when it answers ok. Refuses without running it when HEAD is no longer <paramref name="inspectedCommit"/>.
+    /// </summary>
+    private static Outcome Write(Workshop workshop, string caseId, string? inspectedCommit, Func<VerifyResults, string, Outcome> add)
+    {
+        using var writing = TryLock(workshop);
+        if (writing is null)
+        {
+            return Outcome.Error($"{caseId} was not recorded: another process is writing {FileName} (it holds {LockFileName}). Try again.");
+        }
+
+        var head = new GitRunner(workshop.WorktreePath).Run("rev-parse", "HEAD").Output;
+        if (inspectedCommit is not null && !string.Equals(inspectedCommit, head, StringComparison.OrdinalIgnoreCase))
+        {
+            return Outcome.Stale($"{caseId} was not recorded: HEAD is {head[..7]}, not the inspected commit {inspectedCommit[..7]}. Check it again at HEAD.",
+                new { reason = "head-moved", caseId, expected = inspectedCommit, head });
+        }
+
+        var stored = Load(workshop);
+        var outcome = add(stored, head);
+        if (outcome.ExitCode == ExitCodes.Ok)
+        {
+            stored.Save(workshop);
+        }
+
+        return outcome;
     }
 }

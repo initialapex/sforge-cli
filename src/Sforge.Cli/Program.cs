@@ -233,9 +233,14 @@ public static class Program
                     "record" when parsed.Positional.Count >= 4 => Write(VerifyResults.Record(cwd, parsed.Positional[2], parsed.Positional[3],
                         parsed.Option("by"), parsed.Option("evidence"), parsed.Option("note"), DateTimeOffset.Now,
                         inspectedCommit: parsed.Option("commit") ?? (parsed.Flag("commit") ? string.Empty : null)), parsed, stdout, stderr),
+                    "carry" when parsed.Positional.Count >= 3 => Write(VerifyResults.Carry(cwd, parsed.Positional[2],
+                        parsed.Option("from"), parsed.Option("reason"),
+                        parsed.Option("by") ?? (parsed.Flag("by") ? string.Empty : null), DateTimeOffset.Now,
+                        inspectedCommit: parsed.Option("commit") ?? (parsed.Flag("commit") ? string.Empty : null)), parsed, stdout, stderr),
                     "list" => Write(VerifyList.Run(cwd), parsed, stdout, stderr),
                     _ => UsageError(stderr,
                         "Usage: sforge verify record <case id> <PASS|PASS+NOTES|FAIL|INCONCLUSIVE> [--evidence <path>] [--note \"...\"] [--by developer|verifier|session] [--commit <sha>]\n" +
+                        "       sforge verify carry <case id> --from <full sha> --reason \"...\" [--by developer|verifier|session] [--commit <sha>]\n" +
                         "       sforge verify list"),
                 };
             case "req":
@@ -771,6 +776,10 @@ public static class Program
           verify record <case> <result> [--evidence <path>] [--note "..."] [--by developer|verifier|session] [--commit <sha>]
                                                            Record a verification result for HEAD (--by: who verified; session by default;
                                                            --commit: the full sha that was inspected, refused when HEAD is another commit)
+          verify carry <case> --from <full sha> --reason "..." [--by developer|verifier|session] [--commit <sha>]
+                                                           Let the newest pass of an unaffected agent or manual case cover HEAD
+                                                           (--from: the commit where it was verified; --by: who carries it over;
+                                                           --commit: as above)
           verify list                                      Every acceptance case with its newest result and whether it covers HEAD
           lessons add --kind <slug> --scope <project|sforge> --what "..." [--where "..."] [--fix "..."]
                                                            Record a correction (kept on this machine only)
@@ -787,8 +796,11 @@ public static class Program
                                                            Talk to a device over a serial port (run 'sforge serial' for options)
           release plan [--pre alpha|beta|rc] | start --version X.Y.Z | tag alpha|beta|rc | package [--version X.Y.Z] | finish [--yes]
                                                            Plan the version, start the release branch, tag a pre-release, package, finish
-                                                           (package makes the zips with their SHA256; finish merges into main, tags,
-                                                           merges back into develop, and pushes)
+                                                           (finish merges into main, tags, packages a clean checkout of the tag,
+                                                           merges main back into develop, pushes all at once, and cleans up; the
+                                                           zips stay in .sforge/packages/vX.Y.Z and are listed with their SHA256.
+                                                           When it stops before the push, fix the cause and run it again.
+                                                           package on the release branch is an optional trial, not to be published)
                                                            "preReleases": false in .sforge.json refuses alpha, beta, rc,
                                                            and pre-release versions
           version check [--scripts <folder>] [--package-scripts <folder>]
