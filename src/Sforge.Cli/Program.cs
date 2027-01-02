@@ -767,7 +767,7 @@ public static class Program
           phase set <phase>                                Set the phase in the req file of this workshop
           check spec                                       Run the spec gate on this workshop's req file
           check report                                     Check a study's Progress and .sforge/report.html before its report
-          req show                                         This workshop's req file: Goal, Decisions, Acceptance, Open, Progress
+          req show                                         This workshop's req file: Goal, Decisions, Design, Acceptance, Open, Progress
           check automation-id [--base <ref>] [--all]      WPF controls need an AutomationId (changed lines only)
           lint playbooks [--plugin <folder>]               Check the forge playbooks of the sforge plugin
           target                                           Check, run, and commit the target tests (starts the lock)
