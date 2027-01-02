@@ -14,6 +14,20 @@ public sealed record DecisionView(
     ReqSource? Source,
     IReadOnlyDictionary<string, string> Fields);
 
+/// <summary>
+/// A Design entry as <c>sforge req show</c> prints it. <see cref="Mermaid"/> is the diagram's source, verbatim; an entry
+/// with an error is shown as it is, and the spec gate reports the error.
+/// </summary>
+public sealed record DesignView(
+    string Name,
+    string? Kind,
+    string? Title,
+    string? Why,
+    string? Flow,
+    string? State,
+    string? Mermaid,
+    IReadOnlyDictionary<string, string> Fields);
+
 /// <summary>An acceptance case as <c>sforge req show</c> prints it; <see cref="Steps"/> are without their numbers.</summary>
 public sealed record CaseView(
     string Id,
@@ -47,6 +61,7 @@ public sealed record ReqView(
     IReadOnlyDictionary<string, string> Frontmatter,
     string Goal,
     IReadOnlyList<DecisionView> Decisions,
+    IReadOnlyList<DesignView> Design,
     IReadOnlyList<CaseView> Acceptance,
     IReadOnlyList<OpenView> Open,
     ProgressView Progress);
@@ -81,7 +96,7 @@ public static partial class ReqShow
             steps.Count);
 
         return new ReqView(path, req.Frontmatter, ReqDocument.Section(req.Body, "Goal")?.Content ?? string.Empty,
-            decisions, cases, open, progress);
+            decisions, null!, cases, open, progress);
     }
 
     public static Outcome Run(string directory)

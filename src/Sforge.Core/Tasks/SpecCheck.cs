@@ -44,6 +44,11 @@ public static partial class SpecCheck
             AddSourceProblem(problems, $"Decision '{entry.Name}'", entry, threads);
         }
 
+        if (ReqDocument.Section(req.Body, "Design") is { Entries.Count: > 0 })
+        {
+            throw new NotImplementedException("The checks of the Design section.");
+        }
+
         var cases = ReqDocument.Section(req.Body, "Acceptance")?.Entries ?? [];
         // check: a study verifies no change, so it needs no acceptance case.
         if (cases.Count == 0 && req.Type != TaskType.Study.ToKey())

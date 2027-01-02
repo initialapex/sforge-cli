@@ -3,8 +3,14 @@ using System.Text.RegularExpressions;
 
 namespace Sforge.Core.Tasks;
 
-/// <summary>An entry of a req file section: <c>### name</c> followed by <c>- key: value</c> fields.</summary>
-public sealed record ReqEntry(string Name, IReadOnlyDictionary<string, string> Fields, string Text)
+/// <summary>A fenced block of an entry; <see cref="Content"/> is the text between the fence lines, without its last line break.</summary>
+public sealed record FencedBlock(string Language, string Content);
+
+/// <summary>
+/// An entry of a req file section: <c>### name</c> followed by <c>- key: value</c> fields, and the fenced blocks
+/// between or after them.
+/// </summary>
+public sealed record ReqEntry(string Name, IReadOnlyDictionary<string, string> Fields, string Text, IReadOnlyList<FencedBlock> Blocks)
 {
     public string? Field(string key) => Fields.TryGetValue(key, out var value) ? value : null;
 }
@@ -76,7 +82,7 @@ public static partial class ReqDocument
         {
             if (entryName is not null)
             {
-                entries.Add(new ReqEntry(entryName, new Dictionary<string, string>(fields), entryText.ToString()));
+                entries.Add(new ReqEntry(entryName, new Dictionary<string, string>(fields), entryText.ToString(), []));
             }
 
             fields.Clear();
