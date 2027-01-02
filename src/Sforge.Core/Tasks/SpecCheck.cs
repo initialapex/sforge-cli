@@ -12,6 +12,10 @@ public static partial class SpecCheck
 
     public static IReadOnlyList<string> ReviewValues { get; } = ["no", "needed", "done"];
 
+    public static IReadOnlyList<string> DesignKinds { get; } = ["class", "sequence", "none"];
+
+    public static IReadOnlyList<string> DesignStates { get; } = ["before", "after"];
+
     public static bool IsCaseId(string id) => CaseIdPattern().IsMatch(id);
 
     /// <summary>Returns the problems of a req file outside a workshop: every <c>source:</c> names a missing thread.</summary>
@@ -43,6 +47,8 @@ public static partial class SpecCheck
 
             AddSourceProblem(problems, $"Decision '{entry.Name}'", entry, threads);
         }
+
+        AddDesignProblems(problems, ReqDocument.Section(req.Body, "Design")?.Entries ?? []);
 
         var cases = ReqDocument.Section(req.Body, "Acceptance")?.Entries ?? [];
         // check: a study verifies no change, so it needs no acceptance case.
@@ -87,6 +93,58 @@ public static partial class SpecCheck
         }
 
         return problems;
+    }
+
+    /// <summary>The section is optional, and so are an entry's title and flow: only what is written is checked.</summary>
+    private static void AddDesignProblems(List<string> problems, IReadOnlyList<ReqEntry> entries)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        var flowStates = new HashSet<(string Flow, string State)>();
+        foreach (var entry in entries)
+        {
+            if (!names.Add(entry.Name))
+            {
+                problems.Add($"Design entry '{entry.Name}' appears twice.");
+            }
+
+            var kind = entry.Field("kind");
+            var diagrams = entry.Blocks.Where(b => b.IsMermaid).ToList();
+            if (kind is null || !DesignKinds.Contains(kind))
+            {
+                problems.Add($"Design entry '{entry.Name}' needs '- kind: class', 'sequence', or 'none'.");
+            }
+            else if (kind == "none")
+            {
+                if (string.IsNullOrWhiteSpace(entry.Field("why")))
+                {
+                    problems.Add($"Design entry '{entry.Name}' has kind none and needs '- why:'.");
+                }
+            }
+            else if (diagrams.All(d => string.IsNullOrWhiteSpace(d.Content)))
+            {
+                problems.Add($"Design entry '{entry.Name}' has no diagram: write it in a ```mermaid block.");
+            }
+
+            if (diagrams.Count > 1)
+            {
+                problems.Add($"Design entry '{entry.Name}' has {diagrams.Count} mermaid blocks; use one entry for each diagram.");
+            }
+
+            var state = entry.Field("state");
+            if (state is null)
+            {
+                continue;
+            }
+
+            if (!DesignStates.Contains(state))
+            {
+                problems.Add($"Design entry '{entry.Name}' has state '{state}'; use before or after.");
+            }
+            else if (kind == "sequence" && entry.Field("flow") is { Length: > 0 } flow && !flowStates.Add((flow, state)))
+            {
+                problems.Add($"Design entry '{entry.Name}' is a second diagram of flow '{flow}' with state '{state}'.");
+            }
+        }
     }
 
     private static void AddSourceProblem(List<string> problems, string label, ReqEntry entry, ThreadMessageLookup threads)

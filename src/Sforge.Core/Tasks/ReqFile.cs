@@ -28,13 +28,13 @@ public static class Phases
 
 /// <summary>
 /// The req file of a workshop (W-05): YAML-style frontmatter plus the sections
-/// Goal, Decisions, Acceptance, Open, and Progress. The file is never committed (T3-b).
+/// Goal, Decisions, Design (optional), Acceptance, Open, and Progress. The file is never committed (T3-b).
 /// </summary>
 public sealed class ReqFile
 {
     public const int CurrentVersion = 1;
 
-    public static readonly IReadOnlyList<string> Sections = ["Goal", "Decisions", "Acceptance", "Open", "Progress"];
+    public static readonly IReadOnlyList<string> Sections = ["Goal", "Decisions", "Design", "Acceptance", "Open", "Progress"];
 
     /// <summary>Frontmatter keys and values in file order.</summary>
     public IReadOnlyDictionary<string, string> Frontmatter { get; }
@@ -87,6 +87,7 @@ public sealed class ReqFile
         sb.Append("---\n\n");
         sb.Append("## Goal\n\n<!-- One or two sentences: the problem to solve or the outcome wanted. -->\n\n");
         sb.Append("## Decisions\n\n<!-- Decisions made by the developer: scope, framework, architecture, data flow; one reason each. -->\n\n");
+        sb.Append("## Design\n\n<!-- Optional: class and sequence diagrams, one entry each with kind, title, why, and a mermaid block. -->\n\n");
         sb.Append("## Acceptance\n\n<!-- Acceptance cases with stable ids <feature>.<case> and a level: auto, agent, or manual. -->\n\n");
         sb.Append("## Open\n\n<!-- Questions waiting for the developer. Move each answer to Decisions and delete the question. -->\n\n");
         sb.Append("## Progress\n\n<!-- Synced from the todo list by a hook. Do not edit by hand. -->\n");

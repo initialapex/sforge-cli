@@ -14,6 +14,20 @@ public sealed record DecisionView(
     ReqSource? Source,
     IReadOnlyDictionary<string, string> Fields);
 
+/// <summary>
+/// A Design entry as <c>sforge req show</c> prints it. <see cref="Mermaid"/> is the diagram's source, verbatim; an entry
+/// with an error is shown as it is, and the spec gate reports the error.
+/// </summary>
+public sealed record DesignView(
+    string Name,
+    string? Kind,
+    string? Title,
+    string? Why,
+    string? Flow,
+    string? State,
+    string? Mermaid,
+    IReadOnlyDictionary<string, string> Fields);
+
 /// <summary>An acceptance case as <c>sforge req show</c> prints it; <see cref="Steps"/> are without their numbers.</summary>
 public sealed record CaseView(
     string Id,
@@ -47,6 +61,7 @@ public sealed record ReqView(
     IReadOnlyDictionary<string, string> Frontmatter,
     string Goal,
     IReadOnlyList<DecisionView> Decisions,
+    IReadOnlyList<DesignView> Design,
     IReadOnlyList<CaseView> Acceptance,
     IReadOnlyList<OpenView> Open,
     ProgressView Progress);
@@ -65,6 +80,10 @@ public static partial class ReqShow
             e.Name, e.Field("decision"), e.Field("why"), e.Field("by"), e.Field("evidence"),
             ReqSources.Of(e, threads), e.Fields)).ToList();
 
+        var design = Entries("Design").Select(e => new DesignView(
+            e.Name, e.Field("kind"), e.Field("title"), e.Field("why"), e.Field("flow"), e.Field("state"),
+            e.Blocks.FirstOrDefault(b => b.IsMermaid)?.Content, e.Fields)).ToList();
+
         var cases = Entries("Acceptance").Select(e => new CaseView(
             e.Name, e.Field("level"), e.Field("review"), e.Field("given"), Steps(e.Field("steps")), e.Field("evidence"),
             e.Fields)).ToList();
@@ -81,7 +100,7 @@ public static partial class ReqShow
             steps.Count);
 
         return new ReqView(path, req.Frontmatter, ReqDocument.Section(req.Body, "Goal")?.Content ?? string.Empty,
-            decisions, cases, open, progress);
+            decisions, design, cases, open, progress);
     }
 
     public static Outcome Run(string directory)
@@ -115,7 +134,7 @@ public static partial class ReqShow
         view.Frontmatter.TryGetValue("phase", out var phase);
         text.Append(CultureInfo.InvariantCulture, $"{id}: {title} (phase {phase})\n");
         text.Append(CultureInfo.InvariantCulture,
-            $"Decisions {view.Decisions.Count}, acceptance cases {view.Acceptance.Count}, open {view.Open.Count}, progress {view.Progress.Closed}/{view.Progress.Total}");
+            $"Decisions {view.Decisions.Count}, diagrams {view.Design.Count(d => d.Mermaid is not null)}, acceptance cases {view.Acceptance.Count}, open {view.Open.Count}, progress {view.Progress.Closed}/{view.Progress.Total}");
         foreach (var entry in view.Open)
         {
             text.Append(CultureInfo.InvariantCulture, $"\n- {entry.Name}: {entry.Question}");
