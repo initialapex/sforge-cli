@@ -80,6 +80,10 @@ public static partial class ReqShow
             e.Name, e.Field("decision"), e.Field("why"), e.Field("by"), e.Field("evidence"),
             ReqSources.Of(e, threads), e.Fields)).ToList();
 
+        var design = Entries("Design").Select(e => new DesignView(
+            e.Name, e.Field("kind"), e.Field("title"), e.Field("why"), e.Field("flow"), e.Field("state"),
+            e.Blocks.FirstOrDefault(b => b.IsMermaid)?.Content, e.Fields)).ToList();
+
         var cases = Entries("Acceptance").Select(e => new CaseView(
             e.Name, e.Field("level"), e.Field("review"), e.Field("given"), Steps(e.Field("steps")), e.Field("evidence"),
             e.Fields)).ToList();
@@ -96,7 +100,7 @@ public static partial class ReqShow
             steps.Count);
 
         return new ReqView(path, req.Frontmatter, ReqDocument.Section(req.Body, "Goal")?.Content ?? string.Empty,
-            decisions, null!, cases, open, progress);
+            decisions, design, cases, open, progress);
     }
 
     public static Outcome Run(string directory)
@@ -130,7 +134,7 @@ public static partial class ReqShow
         view.Frontmatter.TryGetValue("phase", out var phase);
         text.Append(CultureInfo.InvariantCulture, $"{id}: {title} (phase {phase})\n");
         text.Append(CultureInfo.InvariantCulture,
-            $"Decisions {view.Decisions.Count}, acceptance cases {view.Acceptance.Count}, open {view.Open.Count}, progress {view.Progress.Closed}/{view.Progress.Total}");
+            $"Decisions {view.Decisions.Count}, diagrams {view.Design.Count(d => d.Mermaid is not null)}, acceptance cases {view.Acceptance.Count}, open {view.Open.Count}, progress {view.Progress.Closed}/{view.Progress.Total}");
         foreach (var entry in view.Open)
         {
             text.Append(CultureInfo.InvariantCulture, $"\n- {entry.Name}: {entry.Question}");
